@@ -1,0 +1,172 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing version tag, for example v0.1.1'
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+jobs:
+  android:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - name: Validate tag format
+        shell: pwsh
+        run: |
+          if ($env:RELEASE_TAG -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$') { throw 'A version tag is required' }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Check versions and tests
+        shell: pwsh
+        run: |
+          node scripts/release-validate.mjs --tag "$env:RELEASE_TAG" --repository "$env:GITHUB_REPOSITORY"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test tests/*.test.mjs website/tests/*.test.mjs
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: microsoft
+          java-version: '17'
+      - name: Select stable signing or existing manually uploaded APK
+        id: mode
+        shell: pwsh
+        env:
+          KEY: ${{ secrets.ANDROID_SIGNING_KEY_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_SIGNING_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEY_PASSWORD }}
+        run: |
+          $values = @($env:KEY,$env:STORE_PASSWORD,$env:KEY_ALIAS,$env:KEY_PASSWORD)
+          $count = @($values | Where-Object { $_ }).Count
+          if ($count -ne 0 -and $count -ne 4) { throw 'Configure all four Android signing secrets, or leave all unset for the manual-APK fallback' }
+          if ($count -eq 4) { 'value=sign' >> $env:GITHUB_OUTPUT } else { 'value=manual' >> $env:GITHUB_OUTPUT }
+      - name: Use existing same-key APK from this exact Release
+        if: steps.mode.outputs.value == 'manual'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          gh release download "$env:RELEASE_TAG" --repo "$env:GITHUB_REPOSITORY" --pattern lan-audio-debug.apk --dir dist
+          if ($LASTEXITCODE -ne 0) { throw 'First upload the locally built same-key APK to this exact version Release, or configure stable signing secrets. No ephemeral APK will be substituted.' }
+      - name: Restore private signing key
+        if: steps.mode.outputs.value == 'sign'
+        shell: pwsh
+        env:
+          KEY: ${{ secrets.ANDROID_SIGNING_KEY_BASE64 }}
+        run: |
+          New-Item -ItemType Directory -Path .tools/gradle-home/init.d -Force | Out-Null
+          [IO.File]::WriteAllBytes((Join-Path $pwd '.tools/debug.keystore'), [Convert]::FromBase64String($env:KEY))
+          Copy-Item scripts/release-android-signing.init.gradle .tools/gradle-home/init.d/release-signing.gradle
+      - name: Build with maintainer-provided stable key
+        if: steps.mode.outputs.value == 'sign'
+        shell: pwsh
+        env:
+          ANDROID_SIGNING_KEY_PATH: ${{ github.workspace }}/.tools/debug.keystore
+          ANDROID_SIGNING_STORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_STORE_PASSWORD }}
+          ANDROID_SIGNING_KEY_ALIAS: ${{ secrets.ANDROID_SIGNING_KEY_ALIAS }}
+          ANDROID_SIGNING_KEY_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEY_PASSWORD }}
+        run: ./build-android.ps1 -Lint
+      - name: Install portable verifier tools and check APK version/certificate
+        shell: pwsh
+        run: |
+          if ('${{ steps.mode.outputs.value }}' -eq 'manual') {
+            ./scripts/release-prepare-verifier.ps1
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          node scripts/release-verify-apk.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-release
+          path: |
+            dist/lan-audio-debug.apk
+            dist/android-release-metadata.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Remove private key from ephemeral workspace
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path -LiteralPath .tools/debug.keystore) { Remove-Item -LiteralPath .tools/debug.keystore }
+  windows:
+    needs: android
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-release
+          path: dist
+      - name: Install pinned build package manager
+        run: npm install --global pnpm@11.25.0
+      - name: Build portable Windows x64 EXE
+        shell: pwsh
+        run: ./build-windows.ps1
+      - name: Verify packaged startup, bundled APK and clean shutdown
+        shell: pwsh
+        run: ./desktop/smoke-windows.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-release
+          path: |
+            dist/lan-audio-windows-x64.exe
+            dist/lan-audio-windows-x64.exe.sha256
+            dist/windows-build-metadata.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+  publish:
+    needs: [android, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: '*-release'
+          merge-multiple: true
+          path: release-assets
+      - run: node scripts/release-checksums.mjs release-assets
+      - name: Publish binaries and checksums without replacing different existing binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-publish.mjs
+  website:
+    needs: publish
+    uses: ./.github/workflows/pages.yml
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    with:
+      ref: ${{ inputs.tag || github.ref_name }}
+
