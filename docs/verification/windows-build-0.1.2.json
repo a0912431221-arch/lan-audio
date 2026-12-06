@@ -1,0 +1,16 @@
+{
+  "name": "LAN Audio",
+  "version": "0.1.2",
+  "platform": "win32",
+  "architecture": "x64",
+  "artifact": "lan-audio-windows-x64.exe",
+  "sizeBytes": 111908856,
+  "sha256": "edbef032acb36d5bb68db1fac8b163d83534982f8cdad367562eea056cb939ab",
+  "electron": "45.6.1",
+  "electronRuntimeSha256": "e7677a96d51a3c6f4eb6b3d9fc68600f50720e31b9d9ce2f5afab1bbe091348d",
+  "electronBuilder": "26.18.0",
+  "signed": false,
+  "builtAtUtc": "2026-12-06T05:51:44.6402808Z",
+  "bundledApkSha256": "37056992df61b0f1368919efce9c391fdc9c263833cb833b60d555af6fbdb1df",
+  "sourceCommit": "7cdfd0d57dffaa14889735b507d0b888c40b9def"
+}

@@ -14,7 +14,7 @@ website/release.json 是版本发布清单。version、androidVersionCode、repo
 2. 上传源代码，创建与清单一致的标签和 GitHub 测试版 Release，先手动附加 lan-audio-debug.apk。
 3. 打开 Actions → Release → Run workflow，填写已有标签（首次为 v0.1.1）。工作流文件为 .github/workflows/release.yml。
 4. 工作流从该精确标签下载 APK，核对实际版本和证书，再把同一 APK 内置进 Windows EXE；没有提供签名 Secrets 时不会生成替代的临时签名 APK。
-5. Windows 构建与打包后启动验证成功，发布 EXE、元数据和 SHA256SUMS.txt，并调用 Pages 工作流刷新下载页。
+5. Windows 构建与打包后启动验证成功，发布 EXE、元数据和 SHA256SUMS.txt。Release 工作流成功结束后，独立的 Pages 工作流从默认主分支读取页面并刷新下载页。
 
 稳定文件名是 lan-audio-windows-x64.exe 和 lan-audio-debug.apk。下载页只有在 GitHub Release 的真实文件存在且地址正确时才启用相应下载按钮；代码 ZIP 不作为应用下载。
 
@@ -33,7 +33,9 @@ Release 工作流只在版本标签推送或维护者手动触发时读取这些
 
 ## GitHub Pages
 
-仓库 Settings → Pages 的构建来源选择 GitHub Actions。pages.yml 可以手动运行，也会在主分支页面文件更新时部署；Release 成功后会调用同一工作流。
+仓库 Settings → Pages 的构建来源选择 GitHub Actions。pages.yml 可以选择 main 分支手动运行，也会在主分支页面文件更新时部署。
+
+Release 成功结束后，Pages 使用 workflow_run 事件自动刷新，并检出默认主分支，而不是 Release 所在的版本标签。发布失败或取消时不自动刷新。这样保持 github-pages 环境只允许 main 的现有保护规则，不需要放宽标签部署权限，也不需要额外的 Actions 写权限。
 
 部署脚本只复制静态页面允许列表，不复制测试、源码工具链或二进制文件。下载文件始终位于 GitHub Releases。页面部署前查询实际 Release 元数据，未发布的文件不会出现假下载链接。
 

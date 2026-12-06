@@ -160,13 +160,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/release-publish.mjs
-  website:
-    needs: publish
-    uses: ./.github/workflows/pages.yml
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
-    with:
-      ref: ${{ inputs.tag || github.ref_name }}
 
