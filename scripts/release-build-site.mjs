@@ -3,7 +3,7 @@ import { resolveRelease } from '../website/release-config.mjs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
+const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 const args = process.argv.slice(2), option = key => { const index = args.indexOf(key); return index < 0 ? undefined : args[index + 1]; };
 const config = JSON.parse(await readFile(path.join(root, 'website/release.json'), 'utf8'));
 if (option('--repository')) { config.repository = option('--repository'); config.repositoryConfirmed = true; }

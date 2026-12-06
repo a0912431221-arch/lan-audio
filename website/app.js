@@ -24,6 +24,7 @@ try {
   const response = await fetch(new URL('./release.json', import.meta.url), { cache: 'no-cache' });
   if (!response.ok) throw new Error('Version configuration unavailable');
   const config = await response.json();
+  resolveRelease(config, null);
   let release = config.publishedRelease;
   if (!release && config.repositoryConfirmed) {
     try {
