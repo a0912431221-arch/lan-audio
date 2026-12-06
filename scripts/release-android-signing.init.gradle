@@ -1,0 +1,12 @@
+// Loaded only by the tag-release job. No key material or passwords are stored here.
+gradle.beforeProject { project ->
+    project.plugins.withId('com.android.application') {
+        project.extensions.getByName('androidComponents').finalizeDsl { android ->
+            def signing = android.signingConfigs.getByName('debug')
+            signing.storeFile = new File(System.getenv('ANDROID_SIGNING_KEY_PATH'))
+            signing.storePassword = System.getenv('ANDROID_SIGNING_STORE_PASSWORD')
+            signing.keyAlias = System.getenv('ANDROID_SIGNING_KEY_ALIAS')
+            signing.keyPassword = System.getenv('ANDROID_SIGNING_KEY_PASSWORD')
+        }
+    }
+}

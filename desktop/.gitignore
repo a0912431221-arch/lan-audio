@@ -1,0 +1,5 @@
+node_modules/
+.tools/
+app/server.mjs
+app/web/
+app/dist/

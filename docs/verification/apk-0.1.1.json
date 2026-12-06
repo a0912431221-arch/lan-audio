@@ -1,0 +1,20 @@
+{
+  "apk": "E:\\手机共享电脑软件开发\\dist\\lan-audio-debug.apk",
+  "bytes": 5074835,
+  "sha256": "0d0ad06b6bfd52b466ec2632e1e0d32ca7c74e729acb9247daeb5198641fa281",
+  "versionCode": 2,
+  "versionName": "0.1.1",
+  "package": "local.lanaudio",
+  "label": "局域听",
+  "launcher": "local.lanaudio.MainActivity",
+  "minSdk": 29,
+  "targetSdk": 35,
+  "v2Signature": true,
+  "existingDebugCertificateSha256": "1493739e35a58ea04c9867d2c1b1cf74aea473f1340f6106a5f4291f89aea355",
+  "lintErrors": 0,
+  "lintWarningIds": [
+    "RedundantLabel",
+    "GradleDependency"
+  ],
+  "deviceAudioVerified": false
+}

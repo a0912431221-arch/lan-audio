@@ -1,0 +1,4 @@
+class PCMPlayer extends AudioWorkletProcessor {
+ constructor(){super();this.buffer=new Float32Array(4800);this.read=0;this.write=0;this.count=0;this.ready=false;this.position=0;this.port.onmessage=({data})=>{const samples=new Int16Array(data);for(const sample of samples){if(this.count===this.buffer.length){this.read=(this.read+1)%this.buffer.length;this.count--;}this.buffer[this.write]=sample/32768;this.write=(this.write+1)%this.buffer.length;this.count++;}if(this.count>=960)this.ready=true;};}
+ process(inputs,outputs){const out=outputs[0][0];for(let i=0;i<out.length;i++){if(!this.ready||!this.count){out[i]=0;this.ready=false;continue;}out[i]=this.buffer[this.read];this.position+=48000/sampleRate;while(this.position>=1&&this.count){this.position--;this.read=(this.read+1)%this.buffer.length;this.count--;}}return true;}
+}registerProcessor('pcm-player',PCMPlayer);

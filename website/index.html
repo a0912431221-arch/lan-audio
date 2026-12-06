@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c1115">
+  <meta name="description" content="局域听：通过同一局域网，把安卓手机的内部声音或麦克风收音传到 Windows 电脑。下载测试版、查看安装与连接教程。">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' https://api.github.com; img-src 'self' data:; object-src 'none'; base-uri 'self'">
+  <title>局域听 · 把手机声音接到电脑上</title>
+  <link rel="icon" href="./mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <a class="skip" href="#download">跳到下载</a>
+  <header class="header wrap">
+    <a class="brand" href="#"><img src="./mark.svg" width="34" height="34" alt=""><span>局域听<small>LAN AUDIO</small></span></a>
+    <nav aria-label="主导航"><a href="#download">下载</a><a href="#guide">使用教程</a><a href="#faq">常见问题</a><a data-source class="source-link hidden" target="_blank" rel="noopener noreferrer">源代码 ↗</a></nav>
+  </header>
+  <main>
+    <section class="hero wrap">
+      <div class="hero-copy">
+        <div class="eyebrow"><span class="dot"></span> ANDROID → WINDOWS · 开发测试版</div>
+        <h1>手机的声音，<br>电脑<span>听得见。</span></h1>
+        <p class="lead">音乐、视频，或你说的话。<br>在同一个 Wi-Fi 下，把安卓手机的声音<br class="desktop-break">接到电脑扬声器或耳机。</p>
+        <div class="hero-actions"><a class="button primary" href="#download">下载两端应用 <span>↓</span></a><a class="text-link" href="#guide">先看连接方法 <span>↗</span></a></div>
+        <div class="hero-notes"><span>局域网传音</span><span>两种声音来源</span><span>主动授权与停止</span></div>
+      </div>
+      <div class="connection-art" role="img" aria-label="连接示意：手机通过局域网将内部声音传到电脑">
+        <div class="art-grid"></div><span class="art-label">连接示意</span>
+        <div class="phone mock-device"><div class="speaker"></div><div class="mini-logo">◉ <b>局域听</b></div><div class="mock-caption">声音来源</div><div class="source selected"><span>♫</span> 手机内部声音 <i>✓</i></div><div class="source"><span>♩</span> 麦克风</div><div class="wave small"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="phone-footer">ANDROID</div></div>
+        <div class="flow"><span></span><b>→</b><span></span><small>同一局域网</small></div>
+        <div class="computer mock-device"><div class="computer-bar"><i></i><i></i><i></i><small>LAN AUDIO</small></div><div class="mock-caption">电脑监听台</div><div class="wave"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="mock-volume"><span>监听音量</span><div></div><b>80%</b></div></div>
+        <div class="art-footnote"><span class="dot"></span> 音频通过电脑上的本地服务转发</div>
+      </div>
+    </section>
+    <section class="download-section" id="download">
+      <div class="wrap">
+        <div class="section-heading"><div><p class="eyebrow">01 / DOWNLOAD</p><h2>两端准备好，就能开始。</h2></div><div class="version-pill">测试版 <span data-version>加载中</span></div></div>
+        <p class="section-intro">电脑和手机各下载一份。当前版本提供安卓到电脑监听，尚未完成一加 ColorOS / Android 16 的真机传音确认。</p>
+        <div class="download-grid">
+          <article class="download-card featured">
+            <div class="platform-top"><svg viewBox="0 0 24 24" width="32" height="32" aria-hidden="true"><path d="M2 4l9-1v8H2zm11-1l9-1v9h-9zM2 13h9v8l-9-1zm11 0h9v9l-9-1z" fill="currentColor"/></svg><span>电脑端</span></div>
+            <h3>Windows</h3><p>免安装，双击 EXE 打开电脑监听台。<br>内置运行环境，普通使用无需安装 Node.js。</p>
+            <div class="platform-info"><span>Windows 10 / 11 · x64</span><span>未签名测试版</span></div>
+            <a class="button primary download-button" data-download="windows" aria-disabled="true">下载准备中 <span>↓</span></a>
+            <small class="download-meta" data-size="windows">公开安装文件尚未发布</small>
+          </article>
+          <article class="download-card">
+            <div class="platform-top"><svg viewBox="0 0 24 24" width="34" height="34" aria-hidden="true"><path d="M6 8a6 6 0 0112 0H6zm1-5L5.5 1.5M17 3l1.5-1.5M5 10h14v9H5zm-2 1v7m18-7v7M8 19v3m8-3v3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="9" cy="6" r=".7" fill="currentColor"/><circle cx="15" cy="6" r=".7" fill="currentColor"/></svg><span>手机端</span></div>
+            <h3>Android</h3><p>选择内部声音或麦克风。<br>确认系统授权后，开始向电脑传音。</p>
+            <div class="platform-info"><span>Android 10 及以上</span><span>调试签名测试版</span></div>
+            <a class="button secondary download-button" data-download="android" aria-disabled="true">下载准备中 <span>↓</span></a>
+            <small class="download-meta" data-size="android">公开安装文件尚未发布</small>
+          </article>
+        </div>
+        <div class="release-row"><p id="release-status" role="status">正在读取版本信息…</p><div><a id="release-link" class="hidden" target="_blank" rel="noopener noreferrer">版本说明 ↗</a><a id="checksum-link" class="hidden" target="_blank" rel="noopener noreferrer">SHA-256 校验文件 ↗</a></div></div>
+        <div class="test-note"><b>这是测试版。</b> Windows 程序尚未代码签名，系统可能显示未知发布者。请核对本项目的下载地址和校验值。音频目前使用本地 HTTP，仅在可信局域网中使用。</div>
+      </div>
+    </section>
+    <section class="guide wrap" id="guide">
+      <div class="section-heading"><div><p class="eyebrow">02 / GET CONNECTED</p><h2>第一次连接，照着做。</h2></div><p class="heading-aside">先开电脑端，再开手机端。</p></div>
+      <div class="steps">
+        <article class="step"><span class="step-number">01</span><div><h3>在电脑上打开局域听</h3><p>下载并双击 Windows EXE。监听台会显示手机应填写的局域网地址和六位配对码，保持电脑端运行。</p><div class="instruction-chip">手机连接地址 + 六位配对码</div></div></article>
+        <article class="step"><span class="step-number">02</span><div><h3>手机、电脑接入同一个局域网</h3><p>手机连接家庭或办公室 Wi-Fi。电脑也可以接在同一路由器的网线上；请避免访客网络和开启了设备隔离的热点。</p></div></article>
+        <article class="step"><span class="step-number">03</span><div><h3>安装安卓 APK，填写电脑信息</h3><p>在手机上安装并打开“局域听”，输入电脑监听台显示的完整地址及配对码。地址以电脑端显示为准，不能在手机上填写 localhost。</p><div class="instruction-chip">复制电脑上显示的地址，不需要自己猜 IP</div></div></article>
+        <article class="step"><span class="step-number">04</span><div><h3>选择声音来源，确认授权</h3><p>选择“手机内部声音”传输允许捕获的音乐、视频或游戏声音，或选择“麦克风”传输收音。点“配对并开始传音”，按系统弹窗授权。</p></div></article>
+        <article class="step"><span class="step-number">05</span><div><h3>电脑点“开始监听”</h3><p>在电脑监听台先连接设备，再开始监听，按需要调节音量。测试麦克风时建议电脑戴耳机，避免声音被手机再次收进去。</p><div class="instruction-chip success">结束使用时，在手机端停止传音</div></div></article>
+      </div>
+    </section>
+    <section class="faq-section" id="faq"><div class="wrap faq-layout">
+      <div><p class="eyebrow">03 / NEED A HAND?</p><h2>连接遇到问题？</h2><p class="section-intro">先检查网络和权限，<br>再确认播放来源。</p></div>
+      <div class="faq-list">
+        <details><summary>手机连不上电脑，怎么办？<span>+</span></summary><p>确认电脑端仍在运行，两端处于同一路由器下。手机应填写电脑显示的局域网地址，不能填写 127.0.0.1 或 localhost。检查路由器是否启用了访客网络／AP 隔离，并允许 Windows 程序通过专用网络防火墙；不要为此关闭整个防火墙。</p></details>
+        <details><summary>显示正在传音，但电脑没有声音？<span>+</span></summary><p>先确认电脑已经开始监听且音量不为零。用手机“麦克风”模式说一句话，检查基础通路；若麦克风正常、内部声音静音，确认手机正在播放内容，并换一个允许捕获的应用。电话、受保护内容或禁止录制的应用声音不保证能传输。</p></details>
+        <details><summary>一加／Android 16 锁屏后为什么停止？<span>+</span></summary><p>Android 15 QPR1 及更新系统可能在锁屏时结束媒体投影授权。切换到别的应用与锁屏是不同场景。看到共享结束提示时，请回到局域听重新授权，不要把它当成后台永久录音工具。</p></details>
+        <details><summary>ColorOS 切到其他 App 后连接中断？<span>+</span></summary><p>确认录音和通知权限已允许，再检查系统是否限制了局域听的后台运行。不同 ColorOS 版本的设置入口可能不同，以手机实际设置为准。当前仍需在真实一加手机上确认后台表现，不能保证所有机型完全一致。</p></details>
+        <details><summary>手机提示不允许安装，或者更新签名冲突？<span>+</span></summary><p>只为你用于下载本项目 APK 的浏览器或文件管理器允许“安装未知应用”。优先使用同一项目发布渠道的更新包。若系统明确提示签名不一致，需要停止传音、卸载旧测试版后再安装；卸载会清除 App 的本地设置。</p></details>
+        <details><summary>能直接变成 Zoom、游戏里的麦克风吗？<span>+</span></summary><p>当前版本将手机声音播放到电脑扬声器或耳机，尚未提供 Windows 系统虚拟麦克风驱动。电脑声音反传手机、iPhone 客户端也不在这次测试版的交付范围内。</p></details>
+      </div>
+    </div></section>
+    <section class="closing wrap"><div><p class="eyebrow">声音的下一站，由你选择。</p><h2>准备好，连接两端。</h2></div><a class="button primary" href="#download">回到下载 <span>↑</span></a></section>
+  </main>
+  <footer class="footer wrap"><div class="brand"><img src="./mark.svg" width="28" height="28" alt=""><span>局域听<small>LAN AUDIO</small></span></div><p>安卓 → Windows · 开发测试版 <span data-version></span><br>公开源码与版本化发布；当前不包含应用内自动更新。</p><a data-source class="hidden" target="_blank" rel="noopener noreferrer">查看项目 ↗</a></footer>
+  <noscript><p class="noscript wrap">请启用 JavaScript 读取公开版本的下载链接。安装教程无需 JavaScript 即可阅读。</p></noscript>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

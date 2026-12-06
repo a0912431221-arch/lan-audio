@@ -1,0 +1,4 @@
+nodeLinker: hoisted
+symlink: false
+ignoreScripts: true
+storeDir: .tools/pnpm-store

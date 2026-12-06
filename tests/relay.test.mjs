@@ -1,0 +1,36 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import {createRelay} from '../server.mjs';
+
+test('pairing, authorization, PCM relay and sender cleanup',async()=>{
+ const {server}=createRelay({code:'123456'});await new Promise(r=>server.listen(0,'127.0.0.1',r));
+ const base=`http://127.0.0.1:${server.address().port}`;let reader,upload;
+ try{
+  assert.equal((await fetch(base+'/api/status')).status,401);
+  assert.equal((await fetch(base+'/api/pair',{method:'POST',body:JSON.stringify({code:'000000'})})).status,401);
+  const paired=await fetch(base+'/api/pair',{method:'POST',body:JSON.stringify({code:'123456'})});const {token}=await paired.json();assert.equal(token.length,48);
+  const headers={Authorization:`Bearer ${token}`};
+  assert.equal((await fetch(base+'/api/audio',{method:'POST',headers:{...headers,'X-Stream-Id':'x'.repeat(65)},body:'invalid'})).status,400);
+  assert.equal((await (await fetch(base+'/api/status',{headers})).json()).activeStreamId,null);
+  assert.equal((await fetch(base+'/api/status',{headers:{...headers,Origin:'http://other'}})).status,403);
+  const response=await fetch(base+'/api/listen',{headers});reader=response.body.getReader();
+  const streamId='d97966fa-4f9f-4bf7-bc7b-87bdc27536c1';
+  upload=http.request(base+'/api/audio',{method:'POST',headers:{...headers,'X-Stream-Id':streamId}});upload.on('error',()=>{});
+  const packet=Buffer.from([0,0,255,127,0,128,1,0]);upload.write(packet);
+  const received=await reader.read();assert.deepEqual(Buffer.from(received.value),packet);
+  const status=await (await fetch(base+'/api/status',{headers})).json();assert.equal(status.streaming,true);assert.equal(status.bytes,packet.length);assert.equal(status.listeners,1);assert.equal(status.activeStreamId,streamId);
+  assert.equal((await fetch(base+'/api/audio',{method:'POST',headers:{...headers,'X-Stream-Id':'other-stream'},body:packet})).status,409);
+  assert.equal((await fetch(base+'/api/audio',{method:'POST',headers:{Authorization:'Bearer invalid','X-Stream-Id':'unauthorized-stream'},body:packet})).status,401);
+  assert.equal((await (await fetch(base+'/api/status',{headers})).json()).activeStreamId,streamId);
+  await new Promise((resolve,reject)=>{upload.once('response',res=>{res.resume();res.once('end',resolve);});upload.once('error',reject);upload.end();});
+  const stopped=await (await fetch(base+'/api/status',{headers})).json();assert.equal(stopped.streaming,false);assert.equal(stopped.activeStreamId,null);
+  assert.equal((await fetch(base+'/../server.mjs')).status,404);
+  const download=await fetch(base+'/download/android');
+  assert.ok(download.status===200||download.status===404);
+  if(download.status===200){assert.equal(download.headers.get('content-type'),'application/vnd.android.package-archive');await download.body.cancel();}
+  else assert.match((await download.json()).error,/尚未构建/);
+ }finally{upload?.destroy();await reader?.cancel();server.closeAllConnections();await new Promise(r=>server.close(r));}
+});
+
+test('pairing attempts are rate limited',async()=>{const {server}=createRelay({code:'123456'});await new Promise(r=>server.listen(0,'127.0.0.1',r));try{for(let i=0;i<11;i++){const response=await fetch(`http://127.0.0.1:${server.address().port}/api/pair`,{method:'POST',body:'{"code":"000000"}'});assert.equal(response.status,i===10?429:401);}}finally{server.closeAllConnections();await new Promise(r=>server.close(r));}});

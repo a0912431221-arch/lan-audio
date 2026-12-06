@@ -1,0 +1,29 @@
+{
+  "name": "lan-audio-desktop",
+  "version": "0.1.1",
+  "private": true,
+  "description": "LAN Audio desktop receiver for Android audio",
+  "author": "LAN Audio contributors",
+  "license": "UNLICENSED",
+  "main": "app/main.cjs",
+  "packageManager": "pnpm@11.25.0",
+  "devDependencies": {
+    "electron": "45.6.1",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "local.lanaudio.desktop",
+    "productName": "LanAudio",
+    "electronVersion": "45.6.1",
+    "asar": true,
+    "npmRebuild": false,
+    "directories": {"output": "../dist/windows-build"},
+    "files": ["app/main.cjs", "app/runtime.cjs", "app/server.mjs", "app/web/**/*", "app/dist/lan-audio-debug.apk", "package.json"],
+    "win": {
+      "target": [{"target": "portable", "arch": ["x64"]}],
+      "artifactName": "lan-audio-windows-x64.exe",
+      "signAndEditExecutable": false
+    },
+    "portable": {"artifactName": "lan-audio-windows-x64.exe", "requestExecutionLevel": "user"}
+  }
+}

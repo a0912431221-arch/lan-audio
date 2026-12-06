@@ -1,0 +1,12 @@
+{
+  "version": "0.1.1",
+  "androidVersionCode": 2,
+  "channel": "preview",
+  "repository": "a0912431221-arch/lan-audio",
+  "repositoryConfirmed": false,
+  "assets": {
+    "windows": { "filename": "lan-audio-windows-x64.exe", "minimum": "Windows 10 / 11 · 64 位", "format": "免安装 EXE · 未签名测试版" },
+    "android": { "filename": "lan-audio-debug.apk", "minimum": "Android 10 及以上", "format": "APK · 调试签名测试版" }
+  },
+  "publishedRelease": null
+}

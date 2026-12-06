@@ -1,0 +1,4 @@
+<resources>
+    <item name="source_internal" type="id" />
+    <item name="source_microphone" type="id" />
+</resources>
