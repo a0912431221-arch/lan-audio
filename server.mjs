@@ -3,7 +3,8 @@ import {randomBytes,randomInt,timingSafeEqual} from 'node:crypto';
 import {readFile,stat} from 'node:fs/promises';
 import {createReadStream} from 'node:fs';
 import {networkInterfaces} from 'node:os';
-import {fileURLToPath} from 'node:url';
+import {pathToFileURL} from 'node:url';
+import {resolve} from 'node:path';
 
 export function createRelay({code=String(randomInt(100000,1000000))}={}) {
  const token=randomBytes(24).toString('hex');
@@ -72,7 +73,9 @@ export function createRelay({code=String(randomInt(100000,1000000))}={}) {
  server.on('close',()=>{for(const r of listeners)r.destroy();source?.destroy();});
  return {server,code};
 }
-if(process.argv[1]&&fileURLToPath(import.meta.url)===fileURLToPath(new URL(`file:///${process.argv[1].replaceAll('\\','/')}`))){
+// Electron's packaged argv[1] may be a flag, not a script filename. Construct
+// file URLs from actual paths so Windows drive letters, spaces, # and % work.
+if(process.argv[1]&&!process.argv[1].startsWith('-')&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
  const {server,code}=createRelay();let port=Number(process.env.PORT||8787),retries=0;
  if(!Number.isInteger(port)||port<1||port>65535){console.error('PORT 必须是 1–65535 范围内的端口号。');process.exitCode=1;}
  else{

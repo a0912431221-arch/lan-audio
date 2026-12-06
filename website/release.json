@@ -1,6 +1,6 @@
 {
-  "version": "0.1.1",
-  "androidVersionCode": 2,
+  "version": "0.1.2",
+  "androidVersionCode": 3,
   "channel": "preview",
   "repository": "a0912431221-arch/lan-audio",
   "repositoryConfirmed": true,

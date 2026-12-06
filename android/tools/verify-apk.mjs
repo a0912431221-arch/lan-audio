@@ -7,6 +7,7 @@ import path from 'node:path';
 
 // Verify the actual distributable, not just its source manifest or console encoding.
 const root = fileURLToPath(new URL('../../', import.meta.url));
+const release = JSON.parse(readFileSync(path.join(root, 'website/release.json'), 'utf8'));
 const apk = path.join(root, 'dist/lan-audio-debug.apk');
 const tools = path.join(root, '.tools');
 const buildTools = path.join(tools, 'android-sdk/build-tools/35.0.0');
@@ -20,7 +21,7 @@ function run(command, args) {
 const badging = run(path.join(buildTools, 'aapt2.exe'), ['dump', 'badging', apk]);
 const manifest = run(path.join(buildTools, 'aapt2.exe'), ['dump', 'xmltree', apk, '--file', 'AndroidManifest.xml']);
 const signature = run(path.join(jdk, 'java.exe'), ['-jar', path.join(buildTools, 'lib/apksigner.jar'), 'verify', '--verbose', '--print-certs', apk]);
-assert.match(badging, /package: name='local\.lanaudio' versionCode='2' versionName='0\.1\.1'/);
+assert.ok(badging.includes(`package: name='local.lanaudio' versionCode='${release.androidVersionCode}' versionName='${release.version}'`), 'APK version differs from the canonical release manifest');
 assert.match(badging, /(?:minSdkVersion|sdkVersion):'29'/);
 assert.match(badging, /targetSdkVersion:'35'/);
 assert.match(badging, /application-label:'局域听'/);
@@ -41,14 +42,14 @@ const warningIds = [...lintXml.matchAll(/<issue\s+id="([^"]+)"\s+severity="Warni
 const summary = {
   apk, bytes: statSync(apk).size,
   sha256: createHash('sha256').update(readFileSync(apk)).digest('hex'),
-  versionCode: 2, versionName: '0.1.1', package: 'local.lanaudio', label: '局域听',
+  versionCode: release.androidVersionCode, versionName: release.version, package: 'local.lanaudio', label: '局域听',
   launcher: 'local.lanaudio.MainActivity', minSdk: 29, targetSdk: 35,
   v2Signature: true, existingDebugCertificateSha256: certHash,
   lintErrors: 0, lintWarningIds: warningIds,
   deviceAudioVerified: false
 };
-writeFileSync(path.join(tools, 'apk-badging-0.1.1.txt'), badging, 'utf8');
-writeFileSync(path.join(tools, 'apk-manifest-0.1.1.txt'), manifest, 'utf8');
-writeFileSync(path.join(tools, 'apk-signature-0.1.1.txt'), signature, 'utf8');
-writeFileSync(path.join(tools, 'apk-verification-0.1.1.json'), JSON.stringify(summary, null, 2), 'utf8');
+writeFileSync(path.join(tools, `apk-badging-${release.version}.txt`), badging, 'utf8');
+writeFileSync(path.join(tools, `apk-manifest-${release.version}.txt`), manifest, 'utf8');
+writeFileSync(path.join(tools, `apk-signature-${release.version}.txt`), signature, 'utf8');
+writeFileSync(path.join(tools, `apk-verification-${release.version}.json`), JSON.stringify(summary, null, 2), 'utf8');
 console.log(JSON.stringify(summary, null, 2));
