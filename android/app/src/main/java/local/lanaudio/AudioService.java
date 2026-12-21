@@ -11,7 +11,6 @@ import java.net.*;
 import java.util.UUID;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
-import org.json.JSONObject;
 
 public class AudioService extends Service {
     public static final String STATUS_ACTION = "local.lanaudio.STATUS";
@@ -56,7 +55,7 @@ public class AudioService extends Service {
             report("正在连接电脑并启动采集…");
             new Thread(created, "audio-capture").start();
         } catch (Exception error) {
-            session = null; active = false; report("无法启动采集：" + error.getMessage()); stopSelf(startId);
+            session = null; active = false; report("无法启动采集，请检查系统录音或投影授权。"); stopSelf(startId);
         }
         return START_NOT_STICKY;
     }
@@ -67,36 +66,52 @@ public class AudioService extends Service {
         private final String streamId = UUID.randomUUID().toString();
         private final AtomicBoolean canceled = new AtomicBoolean();
         private volatile int startId;
-        private volatile HttpURLConnection upload, statusConnection;
+        private final SavedComputer saved = new SavedComputer(AudioService.this);
+        private final LatestPcm frames = new LatestPcm();
+        private volatile Thread sender, captureThread;
+        private volatile LanClient activeClient;
         private volatile AudioRecord recorder;
-        private MediaProjection projection;
+        private volatile MediaProjection projection;
         private PowerManager.WakeLock wake;
-        private volatile long lastWrite;
-        private long startedAt;
         private long lastWakeRenewed;
         private static final long WAKE_TIMEOUT_MS = 10 * 60 * 1000L;
-        private volatile boolean confirmed;
         private volatile String failure;
-        private ScheduledExecutorService monitor;
-        CaptureSession(Intent intent, int startId, boolean internal) { this.intent = intent; this.startId = startId; this.internal = internal; }
+        private final ScheduledExecutorService monitor = Executors.newScheduledThreadPool(2);
+        private Attempt currentAttempt;
+
+        CaptureSession(Intent intent, int startId, boolean internal) {
+            this.intent = intent; this.startId = startId; this.internal = internal;
+        }
 
         void cancel(String reason) {
-            if (!canceled.compareAndSet(false, true)) return;
-            if (reason != null) failure = reason;
+            synchronized (this) {
+                if (!canceled.compareAndSet(false, true)) return;
+                failure = reason;
+            }
+            Thread upload = sender;
+            if (upload != null) upload.interrupt();
+            Thread capture = captureThread;
+            if (capture != null && capture != Thread.currentThread()) capture.interrupt();
+            monitor.shutdownNow();
+            LanClient client = activeClient;
+            if (client != null) client.close();
+            // Stop a blocking AudioRecord.read even during discovery, backoff or a blocked TCP write.
             new Thread(() -> {
                 AudioRecord recording = recorder;
                 if (recording != null) try { recording.stop(); } catch (IllegalStateException ignored) { }
-                HttpURLConnection status = statusConnection;
-                if (status != null) status.disconnect();
-                HttpURLConnection connection = upload;
-                if (connection != null) connection.disconnect();
             }, "audio-cancel").start();
         }
 
         @Override public void run() {
+            captureThread = Thread.currentThread();
             try {
                 String endpoint = intent.getStringExtra("base"), token = intent.getStringExtra("token");
+                String deviceId = intent.getStringExtra("deviceId");
+                TrustedPeer peer = deviceId == null ? null : saved.peer();
+                if (deviceId != null && (peer == null || !deviceId.equals(peer.id)))
+                    throw new IOException("配对已取消，请重新配对");
                 if (endpoint == null || token == null) throw new IOException("配对信息缺失，请重新配对");
+                LanClient.Link initial = new LanClient.Link(endpoint, token, peer, intent.getLongExtra("wifi", 0));
                 if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED)
                     throw new IOException("录音权限已撤回，请重新授权");
                 wake = ((PowerManager) getSystemService(POWER_SERVICE)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LanAudio:stream");
@@ -128,39 +143,36 @@ public class AudioService extends Service {
                 }
                 if (canceled.get()) return;
                 if (recorder.getState() != AudioRecord.STATE_INITIALIZED) throw new IOException("音频采集初始化失败");
-                upload = (HttpURLConnection) new URL(endpoint + "/api/audio").openConnection();
-                upload.setConnectTimeout(5000); upload.setReadTimeout(5000); upload.setInstanceFollowRedirects(false);
-                upload.setRequestMethod("POST"); upload.setDoOutput(true); upload.setChunkedStreamingMode(960);
-                upload.setRequestProperty("Authorization", "Bearer " + token);
-                upload.setRequestProperty("Content-Type", "application/octet-stream");
-                upload.setRequestProperty("X-Stream-Id", streamId);
-                startedAt = lastWrite = SystemClock.elapsedRealtime();
-                monitor = Executors.newSingleThreadScheduledExecutor();
-                monitor.scheduleWithFixedDelay(() -> checkConnection(endpoint, token), 1, 1, TimeUnit.SECONDS);
-                try (OutputStream output = upload.getOutputStream()) {
-                    if (canceled.get()) return;
-                    recorder.startRecording();
-                    if (recorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) throw new IOException("系统未能启动录音");
-                    byte[] buffer = new byte[960];
-                    while (!canceled.get()) {
-                        int count = recorder.read(buffer, 0, buffer.length, AudioRecord.READ_BLOCKING);
-                        if (canceled.get()) break;
-                        if (count < 0) throw new IOException("录音读取失败 " + count);
-                        if (count > 0) {
-                            if ((count & 1) != 0) throw new IOException("设备返回了不完整的音频采样");
-                            output.write(buffer, 0, count); output.flush(); lastWrite = SystemClock.elapsedRealtime();
-                        }
+                recorder.startRecording();
+                if (recorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) throw new IOException("系统未能启动录音");
+                sender = new Thread(() -> send(initial), "audio-upload");
+                sender.start();
+                byte[] buffer = new byte[LatestPcm.FRAME_BYTES];
+                long lastRead = SystemClock.elapsedRealtime();
+                while (!canceled.get()) {
+                    int count = recorder.read(buffer, 0, buffer.length, AudioRecord.READ_BLOCKING);
+                    if (canceled.get()) break;
+                    if (count == 0) {
+                        if (recorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING
+                                || SystemClock.elapsedRealtime() - lastRead >= 2000)
+                            throw new IOException("录音已被系统停止，请重新授权");
+                        SystemClock.sleep(5);
+                        continue;
                     }
+                    lastRead = SystemClock.elapsedRealtime();
+                    frames.offer(buffer, count);
                 }
-            } catch (Exception error) { if (!canceled.get()) failure = "传音中断：" + error.getMessage(); }
+            } catch (IOException error) { cancel("传音中断，" + error.getMessage()); }
+            catch (SecurityException revoked) { cancel("录音或投影授权已撤回，请重新授权。"); }
+            catch (RuntimeException error) { cancel("系统无法继续采集声音，请检查音频权限。"); }
             finally {
-                canceled.set(true);
-                if (monitor != null) monitor.shutdownNow();
+                cancel(null);
                 AudioRecord recording = recorder; recorder = null;
-                if (recording != null) { try { recording.stop(); } catch (IllegalStateException ignored) { } recording.release(); }
-                if (projection != null) projection.stop();
-                if (upload != null) upload.disconnect();
-                if (statusConnection != null) statusConnection.disconnect();
+                if (recording != null) {
+                    try { recording.stop(); } catch (IllegalStateException ignored) { }
+                    recording.release();
+                }
+                if (projection != null) try { projection.stop(); } catch (RuntimeException ignored) { }
                 synchronized (this) { if (wake != null && wake.isHeld()) wake.release(); }
                 main.post(() -> {
                     if (session != this) return;
@@ -171,6 +183,170 @@ public class AudioService extends Service {
             }
         }
 
+        private synchronized void progress(String text) {
+            if (!canceled.get()) report(text);
+        }
+
+        private void send(LanClient.Link initial) {
+            int failures = 0;
+            boolean recovering = false;
+            while (!canceled.get()) {
+                LanClient client = new LanClient(AudioService.this);
+                activeClient = client;
+                Attempt attempt = null;
+                try (LanClient unused = client) {
+                    if (canceled.get()) return;
+                    LanClient.Link link;
+                    if (initial.peer != null) {
+                        // The network or IP owner may have changed while the projection dialog was open.
+                        link = client.known(saved.address(), initial.peer, false);
+                        if (canceled.get()) return;
+                        saved.verifiedAddress(link.address, initial.peer);
+                    } else {
+                        if (client.wifi() != initial.networkId) throw new IOException("Wi-Fi 已改变");
+                        link = initial;
+                    }
+                    if (canceled.get()) return;
+                    LanClient.Response initialStatus = client.status(link);
+                    if (initialStatus.code == 409 || occupied(initialStatus)) {
+                        cancel("电脑正在接收其他设备的音频。请先在原设备停止传音。"); return;
+                    }
+                    if (initialStatus.code != 200) throw new IOException("电脑未确认连接");
+                    if (canceled.get()) return;
+                    attempt = new Attempt(client, link, recovering);
+                    synchronized (this) {
+                        if (canceled.get()) return;
+                        currentAttempt = attempt;
+                    }
+                    attempt.stream();
+                } catch (LanClient.Revoked denied) {
+                    saved.forget();
+                    cancel("电脑已明确忘记此手机，请重新配对。"); return;
+                } catch (LanClient.Unrecognized denied) {
+                    progress("暂未找到已配对的电脑，继续寻找中…");
+                } catch (InterruptedException interrupted) {
+                    if (canceled.get()) return;
+                } catch (IOException transientError) {
+                    if (canceled.get()) return;
+                } catch (RuntimeException error) {
+                    cancel("网络连接异常，请检查 Wi-Fi 与系统网络权限。"); return;
+                } finally {
+                    if (attempt != null) {
+                        attempt.retire();
+                        if (attempt.health.wasConfirmed()) failures = 0;
+                    }
+                    activeClient = null;
+                }
+                if (canceled.get()) return;
+                if (initial.peer == null) {
+                    cancel("本次配对未记住电脑，连接中断。请重新配对，更新两端后可自动重连。"); return;
+                }
+                recovering = true;
+                progress("电脑暂时离线，正在自动重连… 采集仍在进行，可点停止结束。");
+                // Retire the previous attempt's interrupt before waiting. User cancellation takes priority.
+                Thread.interrupted();
+                if (canceled.get()) return;
+                try { Thread.sleep(StreamHealth.backoff(failures)); }
+                catch (InterruptedException stop) { if (canceled.get()) return; }
+                failures = Math.min(4, failures + 1);
+            }
+        }
+
+        private boolean occupied(LanClient.Response response) {
+            return response.code == 200 && response.data.optBoolean("streaming")
+                    && !streamId.equals(response.data.optString("activeStreamId"));
+        }
+
+        private final class Attempt {
+            private final StreamHealth health = new StreamHealth(SystemClock.elapsedRealtime());
+            private final LanClient client;
+            private final LanClient.Link link;
+            private final boolean recovering;
+            private ScheduledFuture<?> polling, watchdog;
+
+            Attempt(LanClient client, LanClient.Link link, boolean recovering) {
+                this.client = client;
+                this.link = link;
+                this.recovering = recovering;
+            }
+
+            void stream() throws IOException, InterruptedException {
+                Socket socket = client.uploadSocket();
+                PcmUpload upload = new PcmUpload(socket, link.address, link.token, streamId);
+                if (canceled.get()) return;
+                // The response reader catches an early rejection without waiting for the next status poll.
+                new Thread(() -> {
+                    int code = upload.response();
+                    if (code == 409 || code == 401 || code == 403)
+                        apply(health.status(SystemClock.elapsedRealtime(), code, false, false));
+                    else apply(StreamHealth.Event.RETRY);
+                }, "audio-response").start();
+                polling = monitor.scheduleWithFixedDelay(this::poll, 500, 1000, TimeUnit.MILLISECONDS);
+                watchdog = monitor.scheduleWithFixedDelay(() -> apply(health.watchdog(SystemClock.elapsedRealtime())),
+                        1, 1, TimeUnit.SECONDS);
+                frames.discard();
+                byte[] frame = new byte[LatestPcm.FRAME_BYTES];
+                while (!canceled.get() && !client.isClosed()) {
+                    int count = frames.take(frame);
+                    if (canceled.get() || client.isClosed()) return;
+                    upload.write(frame, count);
+                    health.wrote(SystemClock.elapsedRealtime());
+                }
+            }
+
+            void poll() {
+                if (canceled.get() || client.isClosed()) return;
+                try {
+                    LanClient.Response response = client.status(link);
+                    boolean streaming = response.code == 200 && response.data.optBoolean("streaming");
+                    boolean own = streaming && streamId.equals(response.data.optString("activeStreamId"));
+                    apply(health.status(SystemClock.elapsedRealtime(), response.code, streaming, own));
+                    if (own) synchronized (CaptureSession.this) {
+                        long now = SystemClock.elapsedRealtime();
+                        if (currentAttempt == this && !canceled.get() && now - lastWakeRenewed >= 60000) {
+                            wake.acquire(WAKE_TIMEOUT_MS);
+                            lastWakeRenewed = now;
+                        }
+                    }
+                } catch (IOException | RuntimeException error) {
+                    apply(health.status(SystemClock.elapsedRealtime(), 0, false, false));
+                }
+            }
+
+            private void apply(StreamHealth.Event event) {
+                if (event == StreamHealth.Event.NONE) return;
+                synchronized (CaptureSession.this) {
+                    if (currentAttempt != this || canceled.get() || client.isClosed()) return;
+                    switch (event) {
+                        case CONFIRMED:
+                            String mode = internal ? "内部声音" : "麦克风";
+                            progress((recovering ? "已恢复连接，正在传音" : "正在传音") + " · " + mode
+                                    + " · 48 kHz / 单声道 / 10 ms 帧"
+                                    + (link.peer == null ? "\n仅本次连接，电脑未保存配对。更新两端后可自动重连。" : ""));
+                            break;
+                        case BUSY:
+                            cancel("电脑正在接收其他设备的音频。请先在原设备停止传音。");
+                            break;
+                        case DENIED:
+                        case RETRY:
+                            currentAttempt = null;
+                            client.close();
+                            sender.interrupt();
+                            break;
+                        default: break;
+                    }
+                }
+            }
+
+            void retire() {
+                synchronized (CaptureSession.this) {
+                    if (currentAttempt == this) currentAttempt = null;
+                    health.retire();
+                }
+                if (polling != null) polling.cancel(true);
+                if (watchdog != null) watchdog.cancel(true);
+            }
+        }
         @androidx.annotation.RequiresPermission(android.Manifest.permission.RECORD_AUDIO)
         private AudioRecord createMicrophone(AudioFormat format, int bufferBytes) {
             AudioRecord raw = null;
@@ -186,32 +362,6 @@ public class AudioService extends Service {
                     .setAudioFormat(format).setBufferSizeInBytes(bufferBytes).build();
         }
 
-        private void checkConnection(String endpoint, String token) {
-            if (canceled.get()) return;
-            if (SystemClock.elapsedRealtime() - lastWrite > 8000) { cancel("传音超时，请检查 Wi-Fi 后重连"); return; }
-            HttpURLConnection connection = null;
-            try {
-                connection = (HttpURLConnection) new URL(endpoint + "/api/status").openConnection(); statusConnection = connection;
-                connection.setConnectTimeout(2000); connection.setReadTimeout(2000); connection.setInstanceFollowRedirects(false);
-                connection.setRequestProperty("Authorization", "Bearer " + token);
-                int response = connection.getResponseCode();
-                if (response != 200) throw new IOException(response == 401 ? "连接失效，请重新寻找电脑或手动配对" : "电脑状态查询失败（HTTP " + response + "）");
-                JSONObject status = new JSONObject(MainActivity.readText(connection.getInputStream()));
-                if (canceled.get()) return;
-                if (streamId.equals(status.optString("activeStreamId"))) {
-                    synchronized (this) {
-                        if (!canceled.get() && SystemClock.elapsedRealtime() - lastWakeRenewed >= 60000) {
-                            wake.acquire(WAKE_TIMEOUT_MS);
-                            lastWakeRenewed = SystemClock.elapsedRealtime();
-                        }
-                    }
-                    if (!confirmed) { confirmed = true; report("正在传音 · " + (internal ? "内部声音" : "麦克风") + " · 48 kHz / 单声道 / 10 ms 帧"); }
-                } else if (status.optBoolean("streaming")) cancel("另一台设备正在传音，请先停止它再重试");
-                else if (confirmed) cancel("电脑已断开音频流，请重新开始");
-                else if (SystemClock.elapsedRealtime() - startedAt > 5000) cancel("电脑未接受音频，请检查电脑端版本");
-            } catch (Exception error) { if (!canceled.get()) cancel("连接中断：" + error.getMessage()); }
-            finally { if (connection != null) connection.disconnect(); statusConnection = null; }
-        }
     }
 
     @Override public void onDestroy() {
