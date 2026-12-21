@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">局域听</string>
+    <string name="connect_intro">让手机和电脑接入同一 Wi-Fi。首次连接时，在电脑点“允许并监听”。两端都支持时，手机会记住这台电脑。</string>
 </resources>
