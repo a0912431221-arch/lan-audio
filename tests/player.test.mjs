@@ -44,3 +44,16 @@ test('a stable profile waits for more than one 10 ms frame and keeps queued audi
  player.process([],[[out]]);
  assert.ok(out.every(v=>v===.25));
 });
+test('an interrupted stream discards queued sound and prebuffers fresh samples with the selected profile',async()=>{
+ const player=await processor(48000,100);
+ const render=()=>{const out=new Float32Array(128);player.process([],[[out]]);return out;};
+ const send=(frames,sample)=>player.port.onmessage({data:new Int16Array(frames).fill(sample).buffer});
+ send(1920,8192);
+ assert.ok(render().every(value=>value===.25));
+ player.port.onmessage({data:{type:'reset'}});
+ assert.ok(render().every(value=>value===0));
+ send(480,-8192);
+ assert.ok(render().every(value=>value===0));
+ send(480,-8192);
+ assert.ok(render().every(value=>value===-.25));
+});
