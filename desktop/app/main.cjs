@@ -1,6 +1,6 @@
 'use strict';
 
-const {app,BrowserWindow,Menu,dialog,session}=require('electron');
+const {app,BrowserWindow,Menu,dialog,session,safeStorage}=require('electron');
 const path=require('node:path');
 const fs=require('node:fs');
 const {pathToFileURL}=require('node:url');
@@ -26,8 +26,10 @@ else {
   });
   app.on('window-all-closed',()=>app.quit());
   app.whenReady().then(async()=>{
-    const {createRelay}=await import(pathToFileURL(path.join(__dirname,'server.mjs')).href);
-    relay=await startRelay({createRelay});
+    const {createRelay,openDeviceStore}=await import(pathToFileURL(path.join(__dirname,'server.mjs')).href);
+    const dataRoot=process.env.LAN_AUDIO_DATA_DIR||(process.env.LOCALAPPDATA?path.join(process.env.LOCALAPPDATA,'LanAudio'):app.getPath('userData'));
+    const deviceStore=await openDeviceStore(path.join(dataRoot,'desktop'),safeStorage);
+    relay=await startRelay({createRelay,deviceStore});
     const origin=relay.origin;
     const localUrl=value=>{try{return new URL(value).origin===origin;}catch{return false;}};
     const navigationAllowed=value=>{try{const u=new URL(value);return u.origin===origin&&u.pathname==='/';}catch{return false;}};
@@ -40,7 +42,7 @@ else {
     Menu.setApplicationMenu(null);
     window=new BrowserWindow({
       width:1180,height:900,minWidth:370,minHeight:640,show:false,title:'局域听 · LAN Audio',backgroundColor:'#0c1115',autoHideMenuBar:true,
-      webPreferences:{nodeIntegration:false,contextIsolation:true,sandbox:true,webSecurity:true,allowRunningInsecureContent:false,webviewTag:false,devTools:false,spellcheck:false,session:permissions}
+      webPreferences:{nodeIntegration:false,contextIsolation:true,sandbox:true,webSecurity:true,backgroundThrottling:false,allowRunningInsecureContent:false,webviewTag:false,devTools:false,spellcheck:false,session:permissions}
     });
     window.webContents.setWindowOpenHandler(()=>({action:'deny'}));
     window.on('closed',()=>{window=null;});

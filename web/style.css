@@ -12,3 +12,21 @@ summary{cursor:pointer;color:#cad8d1;font-size:13px;line-height:1.6}
  h1{font-size:clamp(42px,5.6vw,60px)}
 }
 @media(max-width:899px){.hero{padding-top:24px}.hero h1{font-size:38px}.panel{max-width:none}}
+.guide-heading,#trusted-devices:not([hidden]){display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.guide-heading h2{margin:0}
+#discovery-status,#trusted-devices{font-size:12px;color:#c2cfc8}
+#discovery-status.ready{color:#b8f36b}
+#discovery-status.unavailable{color:#f4c783}
+#trusted-devices{margin-top:12px}
+#forget-devices{font-size:12px;padding:8px 12px;color:#e7dad6}
+#connection-note:empty{display:none}
+@media(max-width:480px){
+ .hero h1{font-size:34px;margin:12px 0}
+ .hero>p:last-of-type{font-size:14px;line-height:1.65}
+ .connection-guide{margin-top:18px;padding:15px}
+ .panel{padding:18px}
+ .metrics{gap:6px;flex-wrap:wrap}
+ .metrics b{font-size:14px}
+ input:not([type=range]){font-size:18px;letter-spacing:4px}
+}
+@media(prefers-reduced-motion:reduce){.visual.active i{animation:none;height:20px}}

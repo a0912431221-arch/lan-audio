@@ -4,14 +4,90 @@ import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
 
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
-async function setup(fragments,{connectionInfo=null,codeValue='123456',autoPair=true}={}){
- const elements=new Map();const contexts=[];const packets=[];const configs=[];const requests=[];
- const makeElement=()=>({value:'',hidden:false,disabled:false,children:[],append(...children){this.children.push(...children);},classList:{add(){},remove(){},toggle(){}}});
- const element=id=>{if(!elements.has(id)){const node=makeElement();node.value=id==='volume'?'80':id==='buffer'?'40':id==='code'?codeValue:'';node.disabled=id==='listen'||id==='stop';node.hidden=id==='connection-guide';elements.set(id,node);}return elements.get(id);};
- class AudioContext {constructor(){contexts.push(this);this.state='running';this.audioWorklet={addModule:async()=>{}};this.destination={};}async resume(){}async close(){this.state='closed';}createGain(){return {gain:{value:0},connect(){return this;}};}}
- const realm={document:{getElementById:element,createElement:makeElement},AudioContext,AudioWorkletNode:class{constructor(){this.port={postMessage:buffer=>{if(buffer&&buffer.type==='config')configs.push(buffer);else packets.push(new Int16Array(buffer));}};}connect(){return {connect(){}};}},AbortController,Uint8Array,setInterval(){return 1;},clearInterval(){},window:{addEventListener(){}},fetch:async(path,options)=>{requests.push(path);if(path==='/api/connection-info')return {ok:!!connectionInfo,json:async()=>connectionInfo};if(path==='/api/connection-requests/approve'||path==='/api/connection-requests/reject'){connectionInfo.pendingRequests=[];return {ok:true,json:async()=>({ok:true})};}if(path==='/api/pair')return {ok:true,json:async()=>({token:'test'})};if(path==='/api/listen'){if(fragments){let index=0;return {ok:true,body:{getReader(){return {async read(){return index<fragments.length?{done:false,value:fragments[index++]}:{done:true};}};}}};}return new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>reject(Object.assign(new Error('stopped'),{name:'AbortError'}))));}throw Error(path);}};
+const json=(data,status=200)=>({ok:status>=200&&status<300,status,json:async()=>data});
+const waitForAbort=signal=>new Promise((resolve,reject)=>{
+ const abort=()=>reject(Object.assign(new Error('stopped'),{name:'AbortError'}));
+ if(signal.aborted)abort();else signal.addEventListener('abort',abort,{once:true});
+});
+function stream(fragments){
+ let index=0;
+ return {ok:true,status:200,body:{getReader:()=>({
+  read:async()=>index<fragments.length?{done:false,value:fragments[index++]}:{done:true}
+ })}};
+}
+function liveAudio(signal){
+ return {status:200,ok:true,body:{getReader:()=>({read:()=>waitForAbort(signal)})}};
+}
+function clock(){
+ let now=0,id=0;
+ const timers=new Map();
+ function add(callback,delay,repeat=false){
+  timers.set(++id,{callback,at:now+delay,repeat:repeat?delay:0});return id;
+ }
+ const clear=key=>timers.delete(key);
+ async function advance(ms){
+  const end=now+ms;
+  for(;;){
+   const next=[...timers].filter(([,entry])=>entry.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];
+   if(!next)break;
+   const [key,entry]=next;now=entry.at;
+   if(entry.repeat)entry.at+=entry.repeat;else clear(key);
+   entry.callback();await tick();
+  }
+  now=end;
+ }
+ return {advance,api:{setInterval:(fn,delay)=>add(fn,delay,true),clearInterval:clear,setTimeout:add,clearTimeout:clear}};
+}
+async function setup(fragments,{connectionInfo=null,codeValue='123456',autoPair=true,onRequest=()=>{}}={}){
+ const elements=new Map(),events=new Map(),contexts=[],packets=[],configs=[],requests=[],resets=[];
+ const {advance,api}=clock();
+ const makeElement=()=>({
+  value:'',hidden:false,disabled:false,children:[],
+  set textContent(text){this.text=text;this.children=[];},get textContent(){return this.text;},
+  append(...children){this.children.push(...children);},
+  classList:{add(){},remove(){},toggle(){}}
+ });
+ const element=id=>{
+  if(!elements.has(id)){
+   const node=makeElement();
+   node.value=id==='volume'?'80':id==='buffer'?'40':id==='code'?codeValue:'';
+   node.disabled=id==='listen'||id==='stop';node.hidden=id==='connection-guide';
+   elements.set(id,node);
+  }
+  return elements.get(id);
+ };
+ class AudioContext {
+  constructor(){contexts.push(this);this.state='running';this.audioWorklet={addModule:async()=>{}};this.destination={};}
+  async resume(){}
+  async close(){this.state='closed';}
+  createGain(){return {gain:{value:0},connect(){return this;}};}
+ }
+ class AudioWorkletNode {
+  constructor(){this.port={postMessage:buffer=>{
+   if(buffer?.type==='config')configs.push(buffer);
+   else if(buffer?.type==='reset')resets.push(packets.length);
+   else packets.push(new Int16Array(buffer));
+  }};}
+  connect(){return {connect(){}};}
+ }
+ async function fetch(path,options={}){
+  requests.push(path);
+  const response=onRequest(path,options);
+  if(response!==undefined)return response;
+  if(path==='/api/connection-info')return json(connectionInfo,connectionInfo?200:403);
+  if(path==='/api/connection-requests/approve'||path==='/api/connection-requests/reject'){
+   connectionInfo.pendingRequests=[];return json({ok:true});
+  }
+  if(path==='/api/pair')return json({token:'test'});
+  if(path==='/api/listen')return fragments?stream(fragments):liveAudio(options.signal);
+  if(path==='/api/status')return json({streaming:false,bytes:0,activeStreamId:null});
+  throw Error(path);
+ }
+ const realm={document:{getElementById:element,createElement:makeElement},AudioContext,AudioWorkletNode,
+  AbortController,Uint8Array,...api,window:{addEventListener:(event,callback)=>events.set(event,callback)},fetch};
  vm.runInNewContext(await readFile(new URL('../web/app.js',import.meta.url),'utf8'),realm);
- await tick();if(autoPair)await element('pair').onclick();return {element,contexts,packets,configs,requests};
+ await tick();if(autoPair)await element('pair').onclick();
+ return {element,contexts,packets,configs,requests,resets,advance,hide:()=>events.get('pagehide')()};
 }
 test('listener disables start immediately and a cancelled old attempt cannot stop a new attempt',async()=>{
  const {element,contexts}=await setup();const first=element('listen').onclick();assert.equal(element('listen').disabled,true);
@@ -75,4 +151,207 @@ test('one explicit approval connects the local listener and starts playback, ign
  assert.equal(contexts.length,1);
  assert.equal(element('stop').disabled,false);
  element('stop').onclick();await tick();assert.equal(contexts[0].state,'closed');
+});
+
+test('a status timeout leaves live audio alone and the next poll restores the phone state',async()=>{
+ let polls=0;
+ const {element,contexts,requests,advance}=await setup(undefined,{onRequest(path){
+  if(path==='/api/status'){
+   if(++polls===1)throw new Error('timeout');
+   return json({bytes:2048,streaming:true});
+  }
+ }});
+ const playing=element('listen').onclick();await tick();await advance(1500);
+ assert.equal(contexts[0].state,'running');
+ assert.equal(element('stop').disabled,false);
+ await advance(1500);
+ assert.equal(element('state').textContent,'正在传音');
+ assert.equal(element('traffic').textContent,'2 KB');
+ assert.equal(requests.filter(path=>path==='/api/listen').length,1);
+ element('stop').onclick();await playing;
+});
+
+test('consecutive status failures mark the phone state unknown, recover, and stop on a rejected token',async()=>{
+ let reply=json({streaming:true,bytes:1024});
+ const {element,contexts,advance}=await setup(undefined,{onRequest:path=>path==='/api/status'?reply:undefined});
+ const playing=element('listen').onclick();await tick();await advance(1500);
+ reply=json({},503);await advance(3000);
+ assert.equal(element('state').textContent,'正在传音');
+ await advance(1500);assert.equal(element('state').textContent,'状态未知');
+ assert.equal(contexts[0].state,'running');
+ reply=json({streaming:false,bytes:1024});await advance(1500);
+ assert.equal(element('state').textContent,'等待手机');
+ reply=json({},401);await advance(1500);
+ assert.equal(contexts[0].state,'closed');assert.equal(element('stop').disabled,true);
+ assert.equal(element('listen').disabled,true);assert.match(element('message').textContent,/授权.*失效/);
+ await advance(10000);assert.equal(contexts.length,1);await playing;
+});
+
+test('audio reconnects after EOF and failed fetches, dropping old half-samples and cancelling retries on stop',async()=>{
+ let attempts=0;
+ const {element,contexts,packets,resets,advance}=await setup(undefined,{onRequest(path){
+  if(path!=='/api/listen')return;
+  attempts++;
+  if(attempts===1)return stream([new Uint8Array([1,0,255])]);
+  if(attempts===2)throw new Error('temporary outage');
+  return stream([new Uint8Array([2,0])]);
+ }});
+ await element('listen').onclick();
+ assert.equal(element('stop').disabled,false);
+ assert.match(element('status').textContent,/重连/);
+ assert.deepEqual(resets,[1]);
+ await advance(499);assert.equal(attempts,1);await advance(1);assert.equal(attempts,2);
+ await advance(999);assert.equal(attempts,2);await advance(1);assert.equal(attempts,3);
+ assert.deepEqual(packets.flatMap(packet=>Array.from(packet)),[1,2]);
+ assert.equal(contexts.length,1);
+ element('stop').onclick();await advance(15000);
+ assert.equal(attempts,3);assert.equal(contexts[0].state,'closed');
+});
+
+test('remembered local phones enable one-click listening without opening audio on launch',async()=>{
+ const connectionInfo={pairingCode:'246810',port:8790,lanUrls:[],trustedCount:2,discoveryReady:true};
+ const {element,contexts,requests,advance}=await setup(undefined,{autoPair:false,codeValue:'',connectionInfo,
+  onRequest(path,options){if(path==='/api/pair')assert.deepEqual(JSON.parse(options.body),{code:'246810'});}
+ });
+ assert.match(element('trusted-count').textContent,/2 台/);
+ assert.match(element('discovery-status').textContent,/发现.*就绪/);
+ assert.equal(element('listen').disabled,false);
+ assert.equal(contexts.length,0);assert.deepEqual(requests,['/api/connection-info']);
+ const playing=element('listen').onclick();await tick();
+ assert.ok(requests.includes('/api/listen'));
+ assert.equal(contexts.length,1);assert.equal(element('stop').disabled,false);
+ element('stop').onclick();await playing;
+ await advance(10000);assert.equal(contexts.length,1);
+});
+
+test('stopping or leaving while a remembered start is pending prevents late playback',async()=>{
+ for(const leave of [false,true]){
+  let finish;
+  const connectionInfo={pairingCode:'246810',trustedCount:1,discoveryReady:true,lanUrls:[]};
+  const {element,contexts,requests,advance,hide}=await setup(undefined,{autoPair:false,connectionInfo,
+   onRequest(path){if(path==='/api/pair')return new Promise(resolve=>{finish=resolve;});}
+  });
+  const starting=element('listen').onclick();await tick();
+  assert.equal(element('stop').disabled,false);
+  if(leave)hide();else element('stop').onclick();
+  finish(json({token:'late'}));
+  await tick();await advance(10000);
+  assert.equal(contexts.length,0);assert.ok(!requests.includes('/api/listen'));
+  assert.ok(!requests.includes('/api/status'));
+  assert.equal(element('stop').disabled,true);await starting;
+ }
+});
+
+test('late approval never restarts playback after stop or page close',async()=>{
+ for(const wasPlaying of [true,false]){
+  let finish;
+  const connectionInfo={pairingCode:'246810',trustedCount:1,discoveryReady:true,lanUrls:[],
+   pendingRequests:[{requestId:'request-1234567890',address:'192.168.1.9'}]};
+  const {element,contexts,requests,advance,hide}=await setup(undefined,{autoPair:wasPlaying,connectionInfo,
+   onRequest(path){if(path==='/api/connection-requests/approve')return new Promise(resolve=>{finish=resolve;});}
+  });
+  if(wasPlaying){void element('listen').onclick();await tick();}
+  const approval=element('pair-requests').children[0].children[1].onclick();
+  await tick();assert.equal(element('stop').disabled,false);
+  if(wasPlaying)element('stop').onclick();else hide();
+  finish(json({ok:true}));await approval;await tick();await advance(10000);
+  assert.equal(contexts.length,wasPlaying?1:0);
+  assert.ok(contexts.every(context=>context.state==='closed'));
+  assert.equal(requests.filter(path=>path==='/api/pair').length,wasPlaying?1:0);
+ }
+});
+
+test('forgetting all phones revokes remembered startup and refreshes both local copies of the code',async()=>{
+ const connectionInfo={pairingCode:'246810',trustedCount:2,discoveryReady:false,lanUrls:[]};
+ const {element,contexts,requests}=await setup(undefined,{autoPair:false,codeValue:'',connectionInfo,
+  onRequest(path,options){
+   if(path==='/api/forget-devices'){
+    assert.equal(options.method,'POST');
+    connectionInfo.pairingCode='135790';connectionInfo.trustedCount=0;
+    return json({ok:true});
+   }
+  }
+ });
+ assert.match(element('discovery-status').textContent,/不可用/);
+ assert.match(element('connection-note').textContent,/地址/);
+ assert.equal(element('forget-devices').hidden,false);
+ await element('forget-devices').onclick();
+ assert.equal(element('forget-devices').hidden,true);
+ assert.match(element('trusted-count').textContent,/0 台/);
+ assert.equal(element('code').value,'135790');assert.equal(element('pairing-code').textContent,'135790');
+ assert.equal(element('listen').disabled,true);
+ assert.equal(contexts.length,0);assert.ok(!requests.includes('/api/pair'));
+});
+
+test('a stalled guide poll is bounded and cannot restore the old code after forgetting devices',async()=>{
+ let calls=0,staleFinish;
+ const connectionInfo={pairingCode:'246810',trustedCount:1,discoveryReady:true,lanUrls:[]};
+ const {element,advance}=await setup(undefined,{connectionInfo,autoPair:false,codeValue:'',onRequest(path){
+  if(path==='/api/connection-info'&&++calls===2)return new Promise(resolve=>{staleFinish=resolve;});
+  if(path==='/api/forget-devices'){
+   connectionInfo.pairingCode='975310';connectionInfo.trustedCount=0;return json({ok:true});
+  }
+ }});
+ await advance(2500);
+ assert.equal(calls,2);
+ await element('forget-devices').onclick();
+ assert.equal(element('code').value,'975310');
+ staleFinish(json({...connectionInfo,pairingCode:'246810',trustedCount:1}));await tick();
+ assert.equal(element('code').value,'975310');
+ assert.equal(element('forget-devices').hidden,true);
+});
+
+test('active audio never displays a waiting prompt and unavailable discovery reveals direct address help',async()=>{
+ const connectionInfo={pairingCode:'246810',trustedCount:1,discoveryReady:false,lanUrls:['http://192.168.1.3:8790']};
+ const {element,advance}=await setup(undefined,{connectionInfo,
+  onRequest:path=>path==='/api/status'?json({streaming:true,bytes:960}):undefined});
+ const listening=element('listen').onclick();await tick();await advance(1500);
+ assert.equal(element('state').textContent,'正在传音');
+ assert.doesNotMatch(element('message').textContent,/等待手机/);
+ assert.equal(element('manual-connection').open,true);
+ element('stop').onclick();await listening;
+});
+
+test('when only the phone drops, flush its queue without reopening the healthy listener',async()=>{
+ let state={streaming:true,activeStreamId:'first',bytes:960};
+ const {element,advance,resets,requests}=await setup(undefined,{
+  onRequest:path=>path==='/api/status'?json(state):undefined
+ });
+ const playing=element('listen').onclick();await tick();await advance(1500);
+ state={streaming:false,activeStreamId:null,bytes:960};await advance(3000);
+ assert.deepEqual(resets,[0]);assert.equal(element('state').textContent,'等待手机');
+ state={streaming:true,activeStreamId:'next',bytes:1920};await advance(1500);
+ assert.equal(element('state').textContent,'正在传音');
+ assert.equal(requests.filter(path=>path==='/api/listen').length,1);
+ element('stop').onclick();await playing;
+});
+
+test('a stalled listener only reopens when the phone keeps sending and no audio reaches the reader',async()=>{
+ let bytes=960,progress=false;
+ const {element,requests,advance,contexts}=await setup(undefined,{onRequest(path){
+  if(path==='/api/status')return json({streaming:true,activeStreamId:'same',bytes:progress?bytes+=960:bytes});
+ }});
+ const playing=element('listen').onclick();await tick();
+ const opens=()=>requests.filter(path=>path==='/api/listen').length;
+ await advance(15000);assert.equal(opens(),1);
+ progress=true;await advance(5000);
+ assert.equal(opens(),2);assert.equal(contexts.length,1);
+ element('stop').onclick();await playing;await advance(15000);assert.equal(opens(),2);
+});
+
+test('forgetting devices cancels a pending playback retry and needs a new click to listen',async()=>{
+ const connectionInfo={pairingCode:'246810',trustedCount:1,discoveryReady:true,lanUrls:[]};
+ const {element,contexts,requests,advance}=await setup([],{connectionInfo,onRequest(path){
+  if(path==='/api/forget-devices'){
+   connectionInfo.pairingCode='135790';connectionInfo.trustedCount=0;return json({ok:true});
+  }
+ }});
+ await element('listen').onclick();
+ assert.match(element('status').textContent,/重连/);
+ await element('forget-devices').onclick();await advance(15000);
+ assert.equal(contexts[0].state,'closed');
+ assert.equal(requests.filter(path=>path==='/api/listen').length,1);
+ assert.equal(element('listen').disabled,false);
+ assert.equal(element('stop').disabled,true);
+ assert.match(element('message').textContent,/已停止/);
 });

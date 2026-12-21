@@ -1,7 +1,7 @@
 'use strict';
 
-async function startRelay({createRelay,preferredPort=8787}) {
-  const {server}=createRelay({discovery:true});
+async function startRelay({createRelay,preferredPort=8787,deviceStore}) {
+  const {server}=createRelay({discovery:true,deviceStore});
   let attempts=0;
   const port=await new Promise((resolve,reject)=>{
     const listen=candidate=>server.listen(candidate,'0.0.0.0');

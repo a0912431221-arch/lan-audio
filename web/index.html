@@ -12,19 +12,24 @@
   <section class="hero">
     <p class="eyebrow">让声音，跨过设备。</p>
     <h1>手机的声音，<br>在电脑里听见。</h1>
-    <p>手机和电脑连上同一个 Wi-Fi，<br>再在安卓 App 里点“自动寻找电脑”。</p>
+    <p>手机和电脑接入同一个局域网，<br>首次使用时，在手机上点“自动寻找电脑”。</p>
     <aside id="connection-guide" class="connection-guide" hidden aria-label="手机连接信息">
-      <h2>手机连接</h2>
+      <div class="guide-heading"><h2>手机连接</h2><span id="discovery-status" role="status"></span></div>
+      <div id="trusted-devices" hidden>
+        <span id="trusted-count"></span>
+        <button id="forget-devices" type="button" class="secondary" hidden>忘记全部手机</button>
+      </div>
       <div id="quick-pairing" class="quick-pairing" hidden>
         <div id="pair-requests" aria-live="polite"></div>
         <p>只允许你认识的手机。允许后，电脑会开启监听。</p>
       </div>
-      <p id="connection-note" role="status">等待手机请求。电脑点一次“允许并监听”，手机点“连接”即可。</p>
-      <details>
+      <p id="connection-note" role="status"></p>
+      <details id="manual-connection">
         <summary>手动连接或下载手机安装包</summary>
         <label>电脑地址</label><div id="lan-addresses"></div>
         <label>本次配对码</label><strong id="pairing-code" class="pairing-code"></strong>
-        <p>可在手机浏览器打开上面的地址下载 APK。手动连接时，在手机 App 输入地址和配对码，再在右侧连接设备并开始监听。</p>
+        <p>找不到电脑时，在手机 App 填入上方与手机同网段的完整地址，再点“自动寻找电脑”。也可用手机浏览器打开该地址下载 APK。</p>
+        <p>如需手动配对，在手机上输入地址和配对码。在电脑端展开“手动配对”，点“连接设备”，再点“开始监听”。</p>
       </details>
     </aside>
   </section>

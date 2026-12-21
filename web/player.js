@@ -2,9 +2,10 @@ const sourceRate=48000;
 class PCMPlayer extends AudioWorkletProcessor {
  constructor(){
   super();
-  this.count=0;this.read=0;this.position=0;
+  this.reset();
   this.configure(40);
   this.port.onmessage=({data})=>{
+   if(data?.type==='reset'){this.reset();return;}
    if(data?.type==='config'){
     const duration=Number(data.bufferMs);
     if(Number.isFinite(duration))this.configure(duration);
@@ -22,6 +23,9 @@ class PCMPlayer extends AudioWorkletProcessor {
    }
    if(this.count>=this.readyThreshold)this.ready=true;
   };
+ }
+ reset(){
+  this.count=0;this.read=0;this.write=0;this.position=0;this.ready=false;
  }
  configure(ms){
   // The queue holds incoming 48 kHz samples, regardless of the output device rate.
