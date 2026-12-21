@@ -6,6 +6,7 @@ import android.content.*;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.media.projection.MediaProjectionManager;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -17,6 +18,9 @@ import androidx.core.content.ContextCompat;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Enumeration;
+import java.util.List;
 import java.util.UUID;
 import org.json.JSONObject;
 
@@ -125,17 +129,27 @@ public class MainActivity extends Activity {
         final int attempt = generation;
         searching = true; refreshStatus(); show("正在寻找局域网电脑…");
         worker = new Thread(() -> {
+            WifiManager.MulticastLock multicastLock = null;
             try (DatagramSocket socket = new DatagramSocket()) {
+                WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+                if (wifi != null) {
+                    multicastLock = wifi.createMulticastLock("LanAudioDiscovery");
+                    multicastLock.setReferenceCounted(false);
+                    multicastLock.acquire();
+                }
                 socket.setBroadcast(true); socket.setSoTimeout(350);
                 String requestId = UUID.randomUUID().toString().replace("-", "");
                 byte[] query = ("LAN_AUDIO_DISCOVER_V1:" + requestId).getBytes(StandardCharsets.UTF_8);
-                DatagramPacket request = new DatagramPacket(query, query.length, InetAddress.getByName("255.255.255.255"), 8789);
+                List<InetAddress> targets = discoveryTargets();
                 byte[] responseBytes = new byte[128]; DatagramPacket response = new DatagramPacket(responseBytes, responseBytes.length);
                 long started = SystemClock.elapsedRealtime();
                 while (!Thread.currentThread().isInterrupted() && SystemClock.elapsedRealtime() - started < 1400) {
-                    socket.send(request);
+                    for (InetAddress target : targets)
+                        socket.send(new DatagramPacket(query, query.length, target, 8789));
+                    long roundEnds = SystemClock.elapsedRealtime() + 300;
                     try {
-                        response.setLength(responseBytes.length); socket.receive(response);
+                        while (SystemClock.elapsedRealtime() < roundEnds) {
+                            response.setLength(responseBytes.length); socket.receive(response);
                         String message = new String(response.getData(), response.getOffset(), response.getLength(), StandardCharsets.UTF_8);
                         String prefix = "LAN_AUDIO_HERE_V1:";
                         if (!message.startsWith(prefix)) continue;
@@ -153,14 +167,47 @@ public class MainActivity extends Activity {
                             refreshStatus(); show("已找到电脑。选择声音来源后点“连接”，并在电脑点“允许并监听”。");
                         });
                         return;
+                        }
                     } catch (SocketTimeoutException | NumberFormatException ignored) { }
                 }
                 runOnUiThread(() -> { if (current(attempt)) useManual("未找到电脑，请检查同一 Wi-Fi 或手动配对。"); });
             } catch (Exception error) {
                 runOnUiThread(() -> { if (current(attempt)) useManual("自动寻找失败，请手动配对。"); });
+            } finally {
+                if (multicastLock != null && multicastLock.isHeld()) multicastLock.release();
             }
         }, "lan-audio-discovery");
         worker.start();
+    }
+
+    private List<InetAddress> discoveryTargets() {
+        List<InetAddress> targets = new ArrayList<>();
+        addDiscoveryTarget(targets, "255.255.255.255");
+        String remembered = getPreferences(MODE_PRIVATE).getString("address", "");
+        try {
+            URI uri = URI.create(remembered);
+            if (uri.getHost() != null) addDiscoveryTarget(targets, uri.getHost());
+        } catch (Exception ignored) { }
+        try {
+            Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
+            while (interfaces != null && interfaces.hasMoreElements()) {
+                NetworkInterface network = interfaces.nextElement();
+                if (!network.isUp() || network.isLoopback()) continue;
+                for (InterfaceAddress address : network.getInterfaceAddresses()) {
+                    InetAddress broadcast = address.getBroadcast();
+                    if (broadcast != null) addDiscoveryTarget(targets, broadcast.getHostAddress());
+                }
+            }
+        } catch (Exception ignored) { }
+        return targets;
+    }
+
+    private static void addDiscoveryTarget(List<InetAddress> targets, String host) {
+        try {
+            InetAddress address = InetAddress.getByName(host);
+            for (InetAddress existing : targets) if (existing.equals(address)) return;
+            targets.add(address);
+        } catch (Exception ignored) { }
     }
 
     private void begin() {

@@ -3,6 +3,24 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import {createRelay} from '../server.mjs';
 
+test('an authorized sender can reconnect after a transient transport close', async t => {
+ const {server}=createRelay({code:'123456'});await new Promise(r=>server.listen(0,'127.0.0.1',r));
+ t.after(()=>new Promise(r=>{server.closeAllConnections();server.close(r);}));
+ const base=`http://127.0.0.1:${server.address().port}`;
+ const paired=await (await fetch(base+'/api/pair',{method:'POST',body:JSON.stringify({code:'123456'})})).json();
+ const headers={Authorization:`Bearer ${paired.token}`,'X-Stream-Id':'reconnectable-stream'};
+ const listener=await fetch(base+'/api/listen',{headers});const reader=listener.body.getReader();
+ const send=packet=>new Promise((resolve,reject)=>{
+  const request=http.request(base+'/api/audio',{method:'POST',headers},response=>{response.resume();response.once('end',resolve);});
+  request.once('error',reject);request.write(packet);request.end();
+ });
+ await send(Buffer.from([1,0,2,0]));
+ assert.deepEqual(Array.from((await reader.read()).value),[1,0,2,0]);
+ await send(Buffer.from([3,0,4,0]));
+ assert.deepEqual(Array.from((await reader.read()).value),[3,0,4,0]);
+ await reader.cancel();
+});
+
 test('pairing, authorization, PCM relay and sender cleanup',async()=>{
  const {server}=createRelay({code:'123456'});await new Promise(r=>server.listen(0,'127.0.0.1',r));
  const base=`http://127.0.0.1:${server.address().port}`;let reader,upload;

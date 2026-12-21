@@ -75,7 +75,11 @@ public class AudioService extends Service {
         private long startedAt;
         private long lastWakeRenewed;
         private static final long WAKE_TIMEOUT_MS = 10 * 60 * 1000L;
+        private static final long RECONNECT_BASE_DELAY_MS = 500L;
+        private static final long RECONNECT_MAX_DELAY_MS = 5000L;
         private volatile boolean confirmed;
+        private volatile boolean reconnectRequested;
+        private volatile boolean reconnectMessageShown;
         private volatile String failure;
         private ScheduledExecutorService monitor;
         CaptureSession(Intent intent, int startId, boolean internal) { this.intent = intent; this.startId = startId; this.internal = internal; }
@@ -128,28 +132,25 @@ public class AudioService extends Service {
                 }
                 if (canceled.get()) return;
                 if (recorder.getState() != AudioRecord.STATE_INITIALIZED) throw new IOException("音频采集初始化失败");
-                upload = (HttpURLConnection) new URL(endpoint + "/api/audio").openConnection();
-                upload.setConnectTimeout(5000); upload.setReadTimeout(5000); upload.setInstanceFollowRedirects(false);
-                upload.setRequestMethod("POST"); upload.setDoOutput(true); upload.setChunkedStreamingMode(960);
-                upload.setRequestProperty("Authorization", "Bearer " + token);
-                upload.setRequestProperty("Content-Type", "application/octet-stream");
-                upload.setRequestProperty("X-Stream-Id", streamId);
                 startedAt = lastWrite = SystemClock.elapsedRealtime();
                 monitor = Executors.newSingleThreadScheduledExecutor();
                 monitor.scheduleWithFixedDelay(() -> checkConnection(endpoint, token), 1, 1, TimeUnit.SECONDS);
-                try (OutputStream output = upload.getOutputStream()) {
-                    if (canceled.get()) return;
-                    recorder.startRecording();
-                    if (recorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) throw new IOException("系统未能启动录音");
-                    byte[] buffer = new byte[960];
-                    while (!canceled.get()) {
-                        int count = recorder.read(buffer, 0, buffer.length, AudioRecord.READ_BLOCKING);
+                recorder.startRecording();
+                if (recorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) throw new IOException("系统未能启动录音");
+                byte[] buffer = new byte[960];
+                long reconnectDelay = RECONNECT_BASE_DELAY_MS;
+                while (!canceled.get()) {
+                    reconnectRequested = false;
+                    try {
+                        streamUntilReconnect(endpoint, token, buffer);
+                        reconnectDelay = RECONNECT_BASE_DELAY_MS;
+                    } catch (Exception error) {
                         if (canceled.get()) break;
-                        if (count < 0) throw new IOException("录音读取失败 " + count);
-                        if (count > 0) {
-                            if ((count & 1) != 0) throw new IOException("设备返回了不完整的音频采样");
-                            output.write(buffer, 0, count); output.flush(); lastWrite = SystemClock.elapsedRealtime();
-                        }
+                        requestReconnect(null);
+                    }
+                    if (!canceled.get()) {
+                        SystemClock.sleep(reconnectDelay);
+                        reconnectDelay = Math.min(RECONNECT_MAX_DELAY_MS, reconnectDelay * 2);
                     }
                 }
             } catch (Exception error) { if (!canceled.get()) failure = "传音中断：" + error.getMessage(); }
@@ -171,6 +172,32 @@ public class AudioService extends Service {
             }
         }
 
+        private void streamUntilReconnect(String endpoint, String token, byte[] buffer) throws IOException {
+            HttpURLConnection connection = (HttpURLConnection) new URL(endpoint + "/api/audio").openConnection();
+            upload = connection;
+            try {
+                connection.setConnectTimeout(5000); connection.setReadTimeout(5000); connection.setInstanceFollowRedirects(false);
+                connection.setRequestMethod("POST"); connection.setDoOutput(true); connection.setChunkedStreamingMode(960);
+                connection.setRequestProperty("Authorization", "Bearer " + token);
+                connection.setRequestProperty("Content-Type", "application/octet-stream");
+                connection.setRequestProperty("X-Stream-Id", streamId);
+                try (OutputStream output = connection.getOutputStream()) {
+                    while (!canceled.get() && !reconnectRequested) {
+                        int count = recorder.read(buffer, 0, buffer.length, AudioRecord.READ_BLOCKING);
+                        if (canceled.get() || reconnectRequested) break;
+                        if (count < 0) throw new IOException("录音读取失败 " + count);
+                        if (count > 0) {
+                            if ((count & 1) != 0) throw new IOException("设备返回了不完整的音频采样");
+                            output.write(buffer, 0, count); output.flush(); lastWrite = SystemClock.elapsedRealtime();
+                        }
+                    }
+                }
+            } finally {
+                if (upload == connection) upload = null;
+                connection.disconnect();
+            }
+        }
+
         @androidx.annotation.RequiresPermission(android.Manifest.permission.RECORD_AUDIO)
         private AudioRecord createMicrophone(AudioFormat format, int bufferBytes) {
             AudioRecord raw = null;
@@ -188,17 +215,22 @@ public class AudioService extends Service {
 
         private void checkConnection(String endpoint, String token) {
             if (canceled.get()) return;
-            if (SystemClock.elapsedRealtime() - lastWrite > 8000) { cancel("传音超时，请检查 Wi-Fi 后重连"); return; }
+            if (SystemClock.elapsedRealtime() - lastWrite > 8000) { requestReconnect("网络暂时不可用"); return; }
             HttpURLConnection connection = null;
             try {
                 connection = (HttpURLConnection) new URL(endpoint + "/api/status").openConnection(); statusConnection = connection;
                 connection.setConnectTimeout(2000); connection.setReadTimeout(2000); connection.setInstanceFollowRedirects(false);
                 connection.setRequestProperty("Authorization", "Bearer " + token);
                 int response = connection.getResponseCode();
-                if (response != 200) throw new IOException(response == 401 ? "连接失效，请重新寻找电脑或手动配对" : "电脑状态查询失败（HTTP " + response + "）");
+                if (response == 401) { cancel("电脑服务已重启，请重新连接"); return; }
+                if (response != 200) throw new IOException("电脑状态查询失败（HTTP " + response + "）");
                 JSONObject status = new JSONObject(MainActivity.readText(connection.getInputStream()));
                 if (canceled.get()) return;
                 if (streamId.equals(status.optString("activeStreamId"))) {
+                    if (reconnectMessageShown) {
+                        reconnectMessageShown = false;
+                        report("已恢复连接，正在传音 · " + (internal ? "内部声音" : "麦克风"));
+                    }
                     synchronized (this) {
                         if (!canceled.get() && SystemClock.elapsedRealtime() - lastWakeRenewed >= 60000) {
                             wake.acquire(WAKE_TIMEOUT_MS);
@@ -206,11 +238,22 @@ public class AudioService extends Service {
                         }
                     }
                     if (!confirmed) { confirmed = true; report("正在传音 · " + (internal ? "内部声音" : "麦克风") + " · 48 kHz / 单声道 / 10 ms 帧"); }
-                } else if (status.optBoolean("streaming")) cancel("另一台设备正在传音，请先停止它再重试");
-                else if (confirmed) cancel("电脑已断开音频流，请重新开始");
-                else if (SystemClock.elapsedRealtime() - startedAt > 5000) cancel("电脑未接受音频，请检查电脑端版本");
-            } catch (Exception error) { if (!canceled.get()) cancel("连接中断：" + error.getMessage()); }
+                } else if (status.optBoolean("streaming")) requestReconnect("电脑正在被另一台设备使用");
+                else if (confirmed) requestReconnect("网络暂时不可用");
+                else if (SystemClock.elapsedRealtime() - startedAt > 5000) requestReconnect("正在等待电脑接受音频");
+            } catch (Exception error) { if (!canceled.get()) requestReconnect("网络暂时不可用"); }
             finally { if (connection != null) connection.disconnect(); statusConnection = null; }
+        }
+
+        private void requestReconnect(String reason) {
+            if (canceled.get()) return;
+            reconnectRequested = true;
+            if (!reconnectMessageShown) {
+                reconnectMessageShown = true;
+                report(reason == null ? "网络中断，正在自动重连…" : reason + "，正在自动重连…");
+            }
+            HttpURLConnection connection = upload;
+            if (connection != null) connection.disconnect();
         }
     }
 

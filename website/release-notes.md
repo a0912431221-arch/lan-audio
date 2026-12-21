@@ -1,3 +1,11 @@
+## 局域听 0.1.4 · 自动重连修复
+
+- 修复手机离开 Wi‑Fi 覆盖后回来，前台采集服务被一次网络异常直接结束的问题。连接断开时保留采集和会话，按退避间隔自动重连，回到同一 Wi‑Fi 后恢复传音。
+- 自动寻找电脑同时尝试记忆地址、全局广播和手机网卡的定向广播，改善部分路由器丢弃全局广播时搜不到电脑的问题。
+- Windows 客户端、手机 APK 和网页下载清单统一为 0.1.4。
+- 本版 APK SHA-256 为 `ad345384ceb4d474af0f435474d3e7a6cb6f82423ba6a5cbfc678a74ecc8318f`，Windows EXE SHA-256 为 `2e21f89044da8b1423ac96345079edadadb8ff300a92e2bac5d9191cba0c76a2`，可在发布页下载 `SHA256SUMS.txt` 核对。
+- 仍需注意：手机系统强制停止前台服务、撤销录音或内部音频授权、电脑重启服务，仍需要用户重新启动或配对。
+
 [下载与连接教程](https://a0912431221-arch.github.io/lan-audio/#download)
 
 - Windows 电脑下载 `lan-audio-windows-x64.exe`，双击运行。安卓 10 或更高版本安装 `lan-audio-debug.apk`。
