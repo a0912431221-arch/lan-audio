@@ -33,8 +33,37 @@ async function discoveryRelay(t,options={}){
   req.on('error',reject);
   req.end(JSON.stringify(body));
  });
- return {port,discover,post,pending:async()=>(await get(port)).json.pendingRequests};
+ return {port,udpPort,discover,post,pending:async()=>(await get(port)).json.pendingRequests};
 }
+
+test('UDP multicast and unicast probes without a request ID reply silently without asking for approval',async t=>{
+ const {port,udpPort,pending}=await discoveryRelay(t);
+ assert.equal((await get(port)).json.discoveryReady,true);
+ const probe=dgram.createSocket('udp4');
+ probe.bind(0,'127.0.0.1');await once(probe,'listening');t.after(()=>probe.close());
+ probe.setMulticastInterface('127.0.0.1');probe.setMulticastLoopback(true);
+ for(const host of ['127.0.0.1','239.255.87.89']){
+  const reply=once(probe,'message',{signal:AbortSignal.timeout(2000)});
+  probe.send('LAN_AUDIO_DISCOVER_V1',udpPort,host);
+  assert.equal((await reply)[0].toString(),'LAN_AUDIO_HERE_V1:'+port);
+ }
+ assert.deepEqual(await pending(),[]);
+});
+
+test('an unavailable UDP port leaves HTTP pairing usable and readiness reports the failure',async t=>{
+ const occupied=dgram.createSocket('udp4');
+ occupied.bind(0,'0.0.0.0');await once(occupied,'listening');
+ t.after(()=>occupied.close());
+ const {server}=createRelay({discoveryPort:occupied.address().port});
+ server.listen(0,'127.0.0.1');await once(server,'listening');
+ t.after(()=>new Promise(resolve=>{server.closeAllConnections();server.close(resolve);}));
+ const port=server.address().port;
+ const {json:guide}=await get(port);
+ assert.equal(guide.discoveryReady,false);
+ const response=await fetch('http://127.0.0.1:'+port+'/api/connection-requests',{method:'POST',body:JSON.stringify({requestId:'manual-when-udp-fails'})});
+ assert.equal(response.status,200);
+ assert.equal((await get(port)).json.pendingRequests.length,1);
+});
 
 test('discovery keeps at most 64 records, preserves existing requests and frees space on expiry',async t=>{
  let time=1000000;
