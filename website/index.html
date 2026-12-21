@@ -23,7 +23,7 @@
         <h1>手机的声音，<br>电脑<span>听得见。</span></h1>
         <p class="lead">音乐、视频，或你说的话。<br>在同一个 Wi-Fi 下，把安卓手机的声音<br class="desktop-break">接到电脑扬声器或耳机。</p>
         <div class="hero-actions"><a class="button primary" href="#download">下载两端应用 <span>↓</span></a><a class="text-link" href="#guide">先看连接方法 <span>↗</span></a></div>
-        <div class="hero-notes"><span>局域网传音</span><span>两种声音来源</span><span>主动授权与停止</span></div>
+        <div class="hero-notes"><span>局域网传音</span><span>记住已配对设备</span><span>断线自动重连</span></div>
       </div>
       <div class="connection-art" role="img" aria-label="连接示意：手机通过局域网将内部声音传到电脑">
         <div class="art-grid"></div><span class="art-label">连接示意</span>
@@ -63,14 +63,17 @@
         <article class="step"><span class="step-number">01</span><div><h3>在电脑上打开局域听</h3><p>下载并双击 Windows EXE。监听台会显示手机连接信息，保持电脑端运行。</p><div class="instruction-chip">免安装，无需另装运行环境</div></div></article>
         <article class="step"><span class="step-number">02</span><div><h3>手机、电脑接入同一个局域网</h3><p>手机连接家庭或办公室 Wi-Fi。电脑也可以接在同一路由器的网线上；请避免访客网络和开启了设备隔离的热点。</p></div></article>
         <article class="step"><span class="step-number">03</span><div><h3>手机点“自动寻找电脑”</h3><p>安装并打开安卓 App，选择手机内部声音或麦克风。找到电脑后，点一次“连接”。</p><div class="instruction-chip">自动连接无需输入地址和配对码</div></div></article>
-        <article class="step"><span class="step-number">04</span><div><h3>电脑点“允许并监听”</h3><p>确认请求来自自己的手机，点“允许并监听”。两边谁先点都可以。请求在 60 秒后失效，超时请在手机上重新寻找。</p></div></article>
+        <article class="step"><span class="step-number">04</span><div><h3>电脑点“允许并监听”</h3><p>确认请求来自自己的手机，再点“允许并监听”。手机和电脑谁先点都可以。请求 60 秒内有效，超时请重新寻找。</p></div></article>
         <article class="step"><span class="step-number">05</span><div><h3>手机按系统提示授权</h3><p>授权后即可传音。电脑默认使用 40 毫秒播放缓冲，声音断续时可切到 100 或 200 毫秒。测试麦克风时建议戴耳机。</p><div class="instruction-chip success">结束使用时，在手机端停止传音</div></div></article>
       </div>
     </section>
     <section class="faq-section" id="faq"><div class="wrap faq-layout">
       <div><p class="eyebrow">03 / NEED A HAND?</p><h2>连接遇到问题？</h2><p class="section-intro">先检查网络和权限，<br>再确认播放来源。</p></div>
       <div class="faq-list">
-        <details><summary>手机连不上电脑，怎么办？<span>+</span></summary><p>确认电脑端仍在运行，两端处于同一路由器下。自动寻找失败时，展开电脑上的“手动连接或下载手机安装包”，在手机里输入所示地址和六位配对码，电脑端展开“手动配对”后依次点“连接设备”和“开始监听”。检查路由器是否启用了访客网络／AP 隔离，并允许 Windows 程序通过专用网络防火墙；不要为此关闭整个防火墙。</p></details>
+        <details><summary>下次还要配对吗？<span>+</span></summary><p>两端都更新到 0.1.4 或更高版本后，首次配对会记住设备。重开电脑端后，点一次“开始监听”。手机重新打开时会查找已配对电脑，点“连接”并按系统提示授权即可。电脑显示“已记住 0 台手机”时，请重新配对。</p></details>
+        <details><summary>离开 Wi-Fi 后回来，声音会恢复吗？<span>+</span></summary><p>保持电脑端运行，手机传音通知仍在且系统授权有效时，回到原局域网后手机会自动寻找并验证已配对的电脑，接着传音。电脑上的“停止”只停止监听。要结束采集，请在手机上停止传音。手动停止或系统结束授权后，需要主动重新开启。</p></details>
+        <details><summary>手机找不到电脑，怎么办？<span>+</span></summary><p>先确认两端在同一局域网。展开电脑上的“手动连接或下载手机安装包”，将与手机同网段的完整地址填入手机 App，再点“自动寻找电脑”。这会直接向电脑发出请求。电脑端照常点“允许并监听”。也可填电脑的 IPv4 地址或主机名，省略端口时使用 8787。</p><p>也可以用六位码手动配对。在手机上填电脑地址和配对码，在电脑端展开“手动配对”，依次点“连接设备”和“开始监听”。如果仍连不上，检查访客网络、设备隔离和 Windows 当前网络的防火墙规则。只在可信网络中允许局域听通信，请勿关闭防火墙。</p></details>
+        <details><summary>怎样取消已记住的配对？<span>+</span></summary><p>电脑上点“忘记全部手机”，会停止监听、断开已记住手机的传音并更换六位配对码。也可以在手机上忘记电脑。下次连接需要重新配对。</p></details>
         <details><summary>显示正在传音，但电脑没有声音？<span>+</span></summary><p>先确认电脑已经开始监听且音量不为零。用手机“麦克风”模式说一句话，检查基础通路；若麦克风正常、内部声音静音，确认手机正在播放内容，并换一个允许捕获的应用。电话、受保护内容或禁止录制的应用声音不保证能传输。</p></details>
         <details><summary>一加／Android 16 锁屏后为什么停止？<span>+</span></summary><p>Android 15 QPR1 及更新系统可能在锁屏时结束媒体投影授权。切换到别的应用与锁屏是不同场景。看到共享结束提示时，请回到局域听重新授权，不要把它当成后台永久录音工具。</p></details>
         <details><summary>ColorOS 切到其他 App 后连接中断？<span>+</span></summary><p>确认录音和通知权限已允许，再检查系统是否限制了局域听的后台运行。不同 ColorOS 版本的设置入口可能不同，以手机实际设置为准。当前仍需在真实一加手机上确认后台表现，不能保证所有机型完全一致。</p></details>
