@@ -14,37 +14,46 @@ import android.text.TextWatcher;
 import android.view.View;
 import android.widget.*;
 import androidx.core.content.ContextCompat;
-import java.io.*;
-import java.net.*;
-import java.nio.charset.StandardCharsets;
-import java.util.UUID;
-import org.json.JSONObject;
+import java.io.IOException;
 
 public class MainActivity extends Activity {
     private EditText address, code;
     private RadioButton internal, mic;
-    private Button discover, manual, start, stop;
-    private TextView status;
+    private Button discover, manual, start, stop, forget;
+    private TextView status, remembered;
+    private SavedComputer saved;
     private int generation, pendingPermission;
-    private boolean searching, pairing, awaitingProjection, launching;
-    private String pairedAddress, pairedToken, discoveryRequestId;
+    private boolean searching, pairing, awaitingProjection, launching, resumed, checking, trustedMode, settingAddress;
+    private String discoveryRequestId;
+    private LanClient.Link paired;
     private long expiresAt;
     private Thread worker;
-    private PairingClient pairingClient;
+    private LanClient client;
     private final Runnable expireRequest = () -> {
         if (discoveryRequestId != null) useManual("连接请求已过期，请重新寻找电脑或手动配对。");
     };
+    private final Runnable checkSaved = this::checkRemembered;
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
-        @Override public void onReceive(Context context, Intent intent) { launching = false; refreshStatus(); }
+        @Override public void onReceive(Context context, Intent intent) {
+            launching = false;
+            refreshStatus();
+            show(AudioService.currentMessage());
+            if (!AudioService.isActive() && trustedMode) {
+                setAddress(saved.address());
+                scheduleCheck(500);
+            }
+        }
     };
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        int padding = dp(24);
+        saved = new SavedComputer(this);
+        trustedMode = saved.peer() != null;
+        int padding = dp(22);
         ScrollView scroll = new ScrollView(this);
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setPadding(padding, dp(32), padding, dp(24));
+        layout.setPadding(padding, dp(24), padding, dp(24));
         layout.setBackgroundColor(Color.rgb(12, 17, 21));
         scroll.addView(layout); setContentView(scroll);
         scroll.setOnApplyWindowInsetsListener((view, insets) -> {
@@ -55,20 +64,34 @@ public class MainActivity extends Activity {
         title.setText("局域听\nLAN AUDIO"); title.setTextSize(30);
         title.setTextColor(Color.rgb(184, 243, 107)); layout.addView(title);
         TextView intro = new TextView(this);
-        intro.setText("手机和电脑接入同一局域网。\n选择声音来源，点“连接”后按系统提示授权传音。");
-        intro.setPadding(0, dp(24), 0, dp(16)); layout.addView(intro);
-        discover = new Button(this); discover.setText("自动寻找电脑"); discover.setOnClickListener(v -> discoverComputer()); layout.addView(discover);
-        address = new EditText(this); address.setHint("电脑地址，如 http://192.168.1.5:8787");
+        intro.setText(R.string.connect_intro);
+        intro.setPadding(0, dp(18), 0, dp(12)); layout.addView(intro);
+        remembered = new TextView(this);
+        remembered.setTextColor(Color.rgb(184, 243, 107));
+        remembered.setPadding(0, 0, 0, dp(10));
+        remembered.setText("已记住电脑，正在检查连接…"); layout.addView(remembered);
+        address = new EditText(this); address.setHint("电脑 IP 或主机名，可带端口");
         address.setSingleLine(); address.setInputType(17);
-        address.setText(getPreferences(MODE_PRIVATE).getString("address", "")); layout.addView(address);
-        code = new EditText(this); code.setHint("手动连接时填写电脑的 6 位配对码"); code.setInputType(2); layout.addView(code);
-        manual = new Button(this); manual.setText("切换到手动配对");
-        manual.setOnClickListener(v -> useManual("请填写电脑地址和 6 位配对码。")); layout.addView(manual);
+        address.setText(saved.address()); layout.addView(address);
+        discover = new Button(this); discover.setOnClickListener(v -> {
+            if (trustedMode) checkRemembered();
+            else discoverComputer(false);
+        }); layout.addView(discover);
+        code = new EditText(this); code.setHint("手动连接时填写电脑的 6 位配对码");
+        code.setInputType(2); code.setSaveEnabled(false); layout.addView(code);
+        manual = new Button(this);
+        manual.setOnClickListener(v -> {
+            if (!trustedMode && !searching && discoveryRequestId == null && saved.peer() != null) {
+                cancelPending(); trustedMode = true; setAddress(saved.address()); code.setText("");
+                refreshStatus(); show("点“连接”后按系统提示授权。"); checkRemembered();
+            } else useManual("可填写电脑地址后点“自动寻找电脑”，或再填写 6 位配对码直接连接。");
+        }); layout.addView(manual);
         address.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
             @Override public void afterTextChanged(Editable text) {
-                if (discoveryRequestId != null) useManual("已切换到手动配对，请填写 6 位配对码。");
+                if (!settingAddress && (discoveryRequestId != null || trustedMode))
+                    useManual("地址已修改。请重新寻找电脑或输入 6 位配对码。");
             }
         });
         RadioGroup modes = new RadioGroup(this);
@@ -78,94 +101,152 @@ public class MainActivity extends Activity {
         modes.check(R.id.source_internal); layout.addView(modes);
         start = new Button(this); start.setText("连接"); start.setOnClickListener(v -> begin()); layout.addView(start);
         stop = new Button(this); stop.setText("停止传音"); stop.setOnClickListener(v -> stopCapture()); layout.addView(stop);
-        status = new TextView(this); status.setPadding(0, dp(16), 0, 0);
-        status.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE); layout.addView(status);
+        status = new TextView(this); status.setPadding(0, dp(14), 0, dp(10));
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE); layout.addView(status);
+        forget = new Button(this); forget.setText("在手机上忘记电脑");
+        forget.setOnClickListener(v -> {
+            cancelPending(); saved.forget(); trustedMode = false; setAddress(""); code.setText("");
+            refreshStatus(); show("手机已忘记电脑。下次连接需要重新配对。");
+        }); layout.addView(forget);
         TextView note = new TextView(this);
-        note.setText("内部音频需在系统弹窗中授权；部分应用禁止捕获，传输可能是静音。Android 15 QPR1 / 16 锁屏可能结束共享，需要重新授权。\n配对与音频使用局域网 HTTP，仅在可信 Wi-Fi 上使用。监听麦克风时建议电脑戴耳机，避免回声。");
-        note.setTextSize(12); note.setPadding(0, dp(24), 0, 0); layout.addView(note);
-        IntentFilter filter = new IntentFilter(AudioService.STATUS_ACTION);
-        ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED);
+        note.setText("电脑重启后，请在电脑上点“开始监听”。手机只会在你点“连接”后开始采集。\n内部音频需系统授权，部分应用禁止捕获。锁屏可能结束共享。\n配对与音频使用明文 HTTP，仅在可信 Wi-Fi 上使用。监听麦克风时建议电脑戴耳机。");
+        note.setTextSize(12); note.setPadding(0, dp(12), 0, 0); layout.addView(note);
+        ContextCompat.registerReceiver(this, receiver, new IntentFilter(AudioService.STATUS_ACTION), ContextCompat.RECEIVER_NOT_EXPORTED);
         refreshStatus();
+        show(trustedMode && !AudioService.isActive() ? "选择声音来源，点“连接”后按系统提示授权。" : AudioService.currentMessage());
     }
 
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+    private boolean busy() {
+        return searching || pendingPermission != 0 || pairing || awaitingProjection || launching || AudioService.isActive();
+    }
     private void refreshStatus() {
-        boolean busy = searching || pendingPermission != 0 || pairing || awaitingProjection || launching || AudioService.isActive();
-        discover.setEnabled(!busy); start.setEnabled(!busy); stop.setEnabled(busy);
+        boolean busy = busy();
+        discover.setText(trustedMode ? "重新查找已记住的电脑" : "自动寻找电脑");
+        discover.setEnabled(!busy); start.setEnabled(!busy); stop.setEnabled(busy || checking || discoveryRequestId != null);
         address.setEnabled(!busy); code.setEnabled(!busy); internal.setEnabled(!busy); mic.setEnabled(!busy);
-        code.setVisibility(discoveryRequestId == null ? View.VISIBLE : View.GONE);
-        manual.setVisibility(searching || discoveryRequestId != null ? View.VISIBLE : View.GONE);
-        if (!searching && !pairing && !awaitingProjection && discoveryRequestId == null && pendingPermission == 0)
-            status.setText(AudioService.currentMessage());
+        code.setVisibility(!trustedMode && discoveryRequestId == null ? View.VISIBLE : View.GONE);
+        manual.setVisibility(searching || discoveryRequestId != null || saved.peer() != null ? View.VISIBLE : View.GONE);
+        manual.setText(!trustedMode && !searching && discoveryRequestId == null ? "使用已记住的电脑" : "切换到手动配对");
+        manual.setEnabled(!busy || searching || (pairing && discoveryRequestId != null));
+        forget.setVisibility(saved.address().isEmpty() ? View.GONE : View.VISIBLE);
+        forget.setEnabled(!busy);
+        remembered.setVisibility(trustedMode && !AudioService.isActive() ? View.VISIBLE : View.GONE);
     }
     private void show(String text) { if (!isDestroyed()) status.setText(text); }
+    private void setAddress(String value) {
+        if (address.getText().toString().equals(value)) return;
+        settingAddress = true;
+        try { address.setText(value); } finally { settingAddress = false; }
+    }
 
     private void clearRequest() {
         status.removeCallbacks(expireRequest);
         discoveryRequestId = null; expiresAt = 0;
     }
-    private void cancelPending() {
+    private void interruptWork() {
         generation++;
+        status.removeCallbacks(checkSaved);
         if (worker != null) worker.interrupt();
-        if (pairingClient != null) pairingClient.cancel();
-        worker = null; pairingClient = null;
-        searching = pairing = false; pendingPermission = 0;
+        if (client != null) client.close();
+        worker = null; client = null; checking = false;
+    }
+    private void cancelPending() {
+        interruptWork();
+        searching = pairing = awaitingProjection = false;
+        paired = null; pendingPermission = 0;
         clearRequest();
     }
     private void useManual(String message) {
-        cancelPending(); refreshStatus(); show(message);
+        cancelPending(); trustedMode = false; refreshStatus(); show(message);
     }
     private boolean current(int attempt) {
         return attempt == generation && !isFinishing() && !isDestroyed();
     }
+    private static String reason(Exception error) {
+        if (error.getClass() == IOException.class || error instanceof LanClient.Unrecognized) return error.getMessage();
+        return "电脑未响应，请检查局域网地址和 Wi-Fi";
+    }
 
-    private void discoverComputer() {
-        if (!discover.isEnabled()) return;
-        cancelPending();
-        final int attempt = generation;
-        searching = true; refreshStatus(); show("正在寻找局域网电脑…");
+    private void scheduleCheck(long delay) {
+        status.removeCallbacks(checkSaved);
+        if (resumed && trustedMode && !busy()) status.postDelayed(checkSaved, delay);
+    }
+
+    /** Foreground readiness only. This path cannot request pairing, obtain an upload token or start the service. */
+    private void checkRemembered() {
+        TrustedPeer peer = saved.peer();
+        if (!resumed || !trustedMode || busy() || peer == null) return;
+        interruptWork();
+        int attempt = generation;
+        checking = true; refreshStatus();
+        LanClient lookup = new LanClient(this);
+        client = lookup;
         worker = new Thread(() -> {
-            try (DatagramSocket socket = new DatagramSocket()) {
-                socket.setBroadcast(true); socket.setSoTimeout(350);
-                String requestId = UUID.randomUUID().toString().replace("-", "");
-                byte[] query = ("LAN_AUDIO_DISCOVER_V1:" + requestId).getBytes(StandardCharsets.UTF_8);
-                DatagramPacket request = new DatagramPacket(query, query.length, InetAddress.getByName("255.255.255.255"), 8789);
-                byte[] responseBytes = new byte[128]; DatagramPacket response = new DatagramPacket(responseBytes, responseBytes.length);
-                long started = SystemClock.elapsedRealtime();
-                while (!Thread.currentThread().isInterrupted() && SystemClock.elapsedRealtime() - started < 1400) {
-                    socket.send(request);
-                    try {
-                        response.setLength(responseBytes.length); socket.receive(response);
-                        String message = new String(response.getData(), response.getOffset(), response.getLength(), StandardCharsets.UTF_8);
-                        String prefix = "LAN_AUDIO_HERE_V1:";
-                        if (!message.startsWith(prefix)) continue;
-                        String[] fields = message.substring(prefix.length()).split(":", 2);
-                        if (fields.length != 2 || !requestId.equals(fields[1])) continue;
-                        int port = Integer.parseInt(fields[0]);
-                        if (port < 1 || port > 65535) continue;
-                        String endpoint = "http://" + response.getAddress().getHostAddress() + ":" + port;
-                        runOnUiThread(() -> {
-                            if (!current(attempt)) return;
-                            searching = false; worker = null;
-                            address.setText(endpoint); getPreferences(MODE_PRIVATE).edit().putString("address", endpoint).apply();
-                            discoveryRequestId = requestId; expiresAt = started + 60000;
-                            status.postDelayed(expireRequest, Math.max(0, expiresAt - SystemClock.elapsedRealtime()));
-                            refreshStatus(); show("已找到电脑。选择声音来源后点“连接”，并在电脑点“允许并监听”。");
-                        });
-                        return;
-                    } catch (SocketTimeoutException | NumberFormatException ignored) { }
-                }
-                runOnUiThread(() -> { if (current(attempt)) useManual("未找到电脑，请检查同一 Wi-Fi 或手动配对。"); });
+            try (LanClient unused = lookup) {
+                LanClient.Link link = lookup.known(saved.address(), peer, true);
+                runOnUiThread(() -> {
+                    if (!current(attempt)) return;
+                    checking = false; client = null; worker = null; refreshStatus();
+                    saved.verifiedAddress(link.address, peer); setAddress(link.address);
+                    remembered.setText("已验证电脑，连接就绪 · 尚未采集");
+                    scheduleCheck(15000);
+                });
             } catch (Exception error) {
-                runOnUiThread(() -> { if (current(attempt)) useManual("自动寻找失败，请手动配对。"); });
+                runOnUiThread(() -> {
+                    if (!current(attempt)) return;
+                    checking = false; client = null; worker = null; refreshStatus();
+                    remembered.setText(error instanceof LanClient.Unrecognized ? "电脑不认可此手机，请重新配对。"
+                            : "已记住电脑，暂未连上。请检查同一 Wi-Fi 和电脑端。");
+                    scheduleCheck(5000);
+                });
             }
-        }, "lan-audio-discovery");
+        }, "wifi-ready");
+        worker.start();
+    }
+
+    private void discoverComputer(boolean connectAfter) {
+        if (busy()) return;
+        cancelPending();
+        int attempt = generation;
+        String preferred = address.getText().toString().trim();
+        String requestId = TrustedPeer.nonce();
+        long started = SystemClock.elapsedRealtime();
+        searching = true; refreshStatus(); show("正在通过 Wi-Fi 寻找电脑…");
+        LanClient lookup = new LanClient(this);
+        client = lookup;
+        worker = new Thread(() -> {
+            try (LanClient unused = lookup) {
+                LanClient.Link link = lookup.discover(preferred, requestId, !preferred.isEmpty() && !preferred.equals(saved.address()));
+                runOnUiThread(() -> {
+                    if (!current(attempt)) return;
+                    searching = false; worker = null; client = null;
+                    setAddress(link.address); code.setText("");
+                    discoveryRequestId = requestId; expiresAt = started + 60000;
+                    status.postDelayed(expireRequest, Math.max(0, expiresAt - SystemClock.elapsedRealtime()));
+                    refreshStatus();
+                    if (connectAfter) begin();
+                    else show("已找到电脑。点“连接”，再在电脑上点“允许并监听”。");
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> { if (current(attempt)) useManual(reason(error)); });
+            }
+        }, "wifi-discovery");
         worker.start();
     }
 
     private void begin() {
-        if (searching || pendingPermission != 0 || pairing || awaitingProjection || launching || AudioService.isActive()) return;
+        if (busy()) return;
+        interruptWork();
         if (discoveryRequestId != null && SystemClock.elapsedRealtime() >= expiresAt) { expireRequest.run(); return; }
+        String endpoint = address.getText().toString().trim();
+        String pin = code.getText().toString().trim();
+        String requestId = discoveryRequestId;
+        TrustedPeer peer = trustedMode ? saved.peer() : null;
+        if (peer == null && requestId == null && pin.isEmpty()) { discoverComputer(true); return; }
+        if (peer == null && requestId == null && (!pin.matches("[0-9]{6}") || endpoint.isEmpty())) {
+            useManual("请填写电脑地址和 6 位配对码。"); return;
+        }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             pendingPermission = 10; refreshStatus();
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 10); return;
@@ -176,115 +257,95 @@ public class MainActivity extends Activity {
             pendingPermission = 11; refreshStatus();
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 11); return;
         }
-        final String endpoint;
-        final String pin = code.getText().toString().trim();
-        final String requestId = discoveryRequestId;
-        final boolean playback = internal.isChecked();
-        try {
-            endpoint = address.getText().toString().trim().replaceAll("/+$", "");
-            URI uri = URI.create(endpoint);
-            if (!"http".equals(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null
-                    || !(uri.getPath() == null || uri.getPath().isEmpty()) || uri.getQuery() != null || uri.getFragment() != null
-                || uri.getPort() > 65535 || uri.getPort() == 0 || (requestId == null && !pin.matches("[0-9]{6}"))) throw new Exception();
-        } catch (Exception invalid) { useManual("请输入完整的电脑 HTTP 地址和 6 位配对码。"); return; }
-        pairing = true; final int attempt = ++generation; refreshStatus();
-        show(requestId == null ? "正在连接…" : "等待电脑点“允许并监听”，无需再次点击连接。");
-        final long deadline = expiresAt;
-        final PairingClient client = new PairingClient();
-        pairingClient = client;
+        boolean playback = internal.isChecked();
+        pairing = true;
+        int attempt = generation;
+        long deadline = expiresAt;
+        refreshStatus();
+        show(peer != null ? "正在验证已记住的电脑…" : requestId == null ? "正在配对…" : "等待电脑点“允许并监听”，无需再次点击连接。");
+        LanClient pairingCall = new LanClient(this);
+        client = pairingCall;
         worker = new Thread(() -> {
-            try {
-                JSONObject pair = new JSONObject(); if (requestId != null) pair.put("requestId", requestId); else pair.put("code", pin);
-                byte[] body = pair.toString().getBytes(StandardCharsets.UTF_8);
-                JSONObject result = new JSONObject(client.exchange(endpoint, body, deadline));
-                if (result.optInt("sampleRate") != 48000 || result.optInt("channels") != 1 || !"s16le".equals(result.optString("format")))
-                    throw new IOException("电脑音频协议不兼容，请更新电脑端");
-                String token = result.getString("token");
-                if (!token.matches("[a-fA-F0-9]{48}")) throw new IOException("无效的配对凭据");
+            try (LanClient unused = pairingCall) {
+                LanClient.Link link = peer == null ? pairingCall.pair(endpoint, pin, requestId, deadline)
+                        : pairingCall.known(endpoint, peer, false);
                 runOnUiThread(() -> {
                     if (!current(attempt)) return;
                     if (deadline != 0 && SystemClock.elapsedRealtime() >= deadline) { expireRequest.run(); return; }
-                    worker = null; pairingClient = null; pairing = false;
-                    pairedAddress = endpoint; pairedToken = token; clearRequest();
-                    getPreferences(MODE_PRIVATE).edit().putString("address", endpoint).apply();
+                    if (!resumed) { cancelPending(); refreshStatus(); show("请返回页面后点“连接”继续。"); return; }
+                    worker = null; client = null; pairing = false;
+                    paired = link; clearRequest(); setAddress(link.address); code.setText("");
+                    saved.paired(link.address, link.peer);
+                    trustedMode = link.peer != null;
+                    if (trustedMode) remembered.setText("已验证电脑，连接就绪 · 尚未采集");
                     if (playback) {
                         awaitingProjection = true; refreshStatus(); show("请在系统弹窗中授权内部音频共享。");
                         MediaProjectionManager manager = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
-                        startActivityForResult(manager.createScreenCaptureIntent(), 20);
+                        try { startActivityForResult(manager.createScreenCaptureIntent(), 20); }
+                        catch (RuntimeException unavailable) { cancelPending(); refreshStatus(); show("系统无法启动内部音频授权。"); }
                     } else launch(null, 0);
                 });
             } catch (Exception error) {
-                runOnUiThread(() -> { if (current(attempt)) useManual("连接失败：" + error.getMessage()); });
+                runOnUiThread(() -> {
+                    if (!current(attempt)) return;
+                    cancelPending();
+                    if (peer != null) remembered.setText("电脑暂未就绪。可以重试，或切换到手动配对。");
+                    refreshStatus(); show("连接失败，" + reason(error)); scheduleCheck(5000);
+                });
             }
-        }, "audio-pairing");
+        }, "wifi-pair");
         worker.start();
-    }
-
-    static final class PairingClient {
-        private volatile HttpURLConnection active;
-        private volatile boolean canceled;
-
-        void cancel() {
-            canceled = true;
-            HttpURLConnection connection = active;
-            if (connection != null) new Thread(connection::disconnect, "cancel-pairing").start();
-        }
-
-        String exchange(String endpoint, byte[] body, long deadline) throws IOException, InterruptedException {
-            URL url = new URL(endpoint + "/api/pair");
-            while (!canceled && !Thread.currentThread().isInterrupted()) {
-                long remaining = deadline == 0 ? 5000 : deadline - SystemClock.elapsedRealtime();
-                if (remaining <= 0) break;
-                HttpURLConnection connection = (HttpURLConnection) url.openConnection();
-                active = connection;
-                try {
-                    if (canceled) throw new InterruptedException();
-                    int timeout = (int) Math.min(5000, remaining);
-                    connection.setConnectTimeout(timeout); connection.setReadTimeout(timeout);
-                    connection.setInstanceFollowRedirects(false); connection.setRequestMethod("POST"); connection.setDoOutput(true);
-                    connection.setRequestProperty("Content-Type", "application/json");
-                    connection.setFixedLengthStreamingMode(body.length);
-                    try (OutputStream output = connection.getOutputStream()) { output.write(body); }
-                    int response = connection.getResponseCode();
-                    if (response == 200) return readText(connection.getInputStream());
-                    if (response == 403 || response == 410) throw new IOException("电脑已拒绝或请求已过期，请重新寻找电脑。");
-                    if (response == 401) throw new IOException("配对码错误。");
-                    if (response == 429) throw new IOException("尝试过多，请一分钟后重试。");
-                    if (response != 202 || deadline == 0) throw new IOException("电脑未接受连接（HTTP " + response + "）。");
-                } finally {
-                    active = null; connection.disconnect();
-                }
-                Thread.sleep(Math.min(1000, Math.max(0, deadline - SystemClock.elapsedRealtime())));
-            }
-            if (canceled || Thread.currentThread().isInterrupted()) throw new InterruptedException();
-            throw new IOException("连接请求已过期，请重新寻找电脑。");
-        }
     }
 
     private void launch(Intent projection, int result) {
         awaitingProjection = false;
-        Intent intent = new Intent(this, AudioService.class).putExtra("base", pairedAddress).putExtra("token", pairedToken).putExtra("result", result);
+        LanClient.Link link = paired;
+        paired = null;
+        if (link == null) return;
+        Intent intent = new Intent(this, AudioService.class).putExtra("base", link.address).putExtra("token", link.token)
+                .putExtra("wifi", link.networkId).putExtra("result", result);
+        if (link.peer != null) intent.putExtra("deviceId", link.peer.id);
         if (projection != null) intent.putExtra("projection", projection);
         try { launching = true; refreshStatus(); startForegroundService(intent); show("正在启动音频采集…"); }
-        catch (Exception error) { launching = false; refreshStatus(); show("无法启动音频采集：" + error.getMessage()); }
+        catch (RuntimeException error) { launching = false; refreshStatus(); show("无法启动采集，请返回应用重新授权。"); }
     }
     private void stopCapture() {
         boolean stopService = launching || AudioService.isActive();
-        cancelPending(); awaitingProjection = false; launching = false; pairedToken = null;
-        if (!stopService) { refreshStatus(); show("已取消连接。"); return; }
+        cancelPending(); launching = false;
+        if (!stopService) {
+            if (trustedMode) remembered.setText("已暂停查找，记录仍保留。");
+            refreshStatus(); show("已取消连接。"); return;
+        }
         startService(new Intent(this, AudioService.class).setAction(AudioService.STOP_ACTION));
         refreshStatus(); show("正在停止…");
     }
     @Override protected void onResume() {
-        super.onResume();
+        super.onResume(); resumed = true;
         if (discoveryRequestId != null && SystemClock.elapsedRealtime() >= expiresAt) expireRequest.run();
-        else if (status != null) refreshStatus();
+        else {
+            refreshStatus();
+            if (AudioService.isActive()) show(AudioService.currentMessage());
+            else scheduleCheck(0);
+        }
+    }
+    @Override protected void onPause() {
+        resumed = false;
+        status.removeCallbacks(checkSaved);
+        if (checking) interruptWork();
+        super.onPause();
+    }
+    @Override protected void onStop() {
+        if (pairing || searching) {
+            cancelPending(); refreshStatus(); show("已离开连接页面，请点“连接”继续。");
+        }
+        super.onStop();
     }
     @Override public void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request == 20 && awaitingProjection) { awaitingProjection = false;
+        if (request == 20 && awaitingProjection) {
+            awaitingProjection = false;
             if (result == RESULT_OK && data != null) launch(data, result);
-            else { refreshStatus(); show("未授权内部音频采集。"); }
+            else { paired = null; refreshStatus(); show("未授权内部音频采集。"); }
         }
     }
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
@@ -292,14 +353,7 @@ public class MainActivity extends Activity {
         if (request != pendingPermission || pendingPermission == 0) return;
         pendingPermission = 0;
         if (request == 11 || (request == 10 && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED)) begin();
-        else useManual("需要录音权限才能采集音频。");
-    }
-    static String readText(InputStream input) throws IOException {
-        try (InputStream source = input; ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
-            byte[] buffer = new byte[1024]; int count;
-            while ((count = source.read(buffer)) != -1) { bytes.write(buffer, 0, count); if (bytes.size() > 4096) throw new IOException("电脑响应过大"); }
-            return bytes.toString("UTF-8");
-        }
+        else { cancelPending(); refreshStatus(); show("需要录音权限才能采集音频。"); }
     }
     @Override public void onDestroy() { cancelPending(); unregisterReceiver(receiver); super.onDestroy(); }
 }
