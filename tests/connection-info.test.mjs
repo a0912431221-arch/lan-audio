@@ -1,8 +1,119 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import dgram from 'node:dgram';
+import {once} from 'node:events';
 import {networkInterfaces} from 'node:os';
 import {createRelay} from '../server.mjs';
+
+async function discoveryRelay(t,options={}){
+ const {server}=createRelay({code:'246810',discoveryPort:0,...options});
+ const socket=dgram.createSocket('udp4');
+ t.after(async()=>{
+  socket.close();
+  server.closeAllConnections();
+  await new Promise(resolve=>server.close(resolve));
+ });
+ const ready=once(server,'discovery-listening',{signal:AbortSignal.timeout(2000)});
+ server.listen(0,'::');
+ const [udpPort]=await ready;
+ const port=server.address().port;
+ const discover=async requestId=>{
+  const reply=once(socket,'message',{signal:AbortSignal.timeout(2000)});
+  socket.send('LAN_AUDIO_DISCOVER_V1:'+requestId,udpPort,'127.0.0.1');
+  const [data]=await reply;
+  return data.toString();
+ };
+ const post=(path,body,localAddress='127.0.0.1')=>new Promise((resolve,reject)=>{
+  const req=http.request({hostname:'127.0.0.1',port,localAddress,path:'/api/'+path,method:'POST'},res=>{
+   let data='';res.setEncoding('utf8');
+   res.on('data',chunk=>data+=chunk);
+   res.on('end',()=>resolve({status:res.statusCode,json:JSON.parse(data)}));
+  });
+  req.on('error',reject);
+  req.end(JSON.stringify(body));
+ });
+ return {port,discover,post,pending:async()=>(await get(port)).json.pendingRequests};
+}
+
+test('discovery keeps at most 64 records, preserves existing requests and frees space on expiry',async t=>{
+ let time=1000000;
+ const {port,discover,post,pending}=await discoveryRelay(t,{now:()=>time});
+ for(let i=0;i<64;i++)await discover('discovery-capacity-'+i);
+ const overflow='discovery-capacity-64';
+ assert.equal(await discover(overflow),'LAN_AUDIO_HERE_V1:'+port);
+ assert.equal((await pending()).length,64);
+ assert.equal((await post('pair',{requestId:'discovery-capacity-0'})).status,202);
+ assert.equal((await post('pair',{requestId:overflow})).status,403);
+ assert.equal((await post('pair',{code:'246810'})).status,200);
+ time+=60000;
+ await discover(overflow);
+ assert.deepEqual((await pending()).map(item=>item.requestId),[overflow]);
+});
+
+test('approval expires 60 seconds after the first datagram even when the phone retries',async t=>{
+ let time=1000000;
+ const {discover,post,pending}=await discoveryRelay(t,{now:()=>time});
+ const requestId='first-datagram-expiration';
+ await discover(requestId);
+ time+=59999;
+ await discover(requestId);
+ assert.equal((await pending())[0].createdAt,1000000);
+ assert.equal((await post('connection-requests/approve',{requestId})).status,200);
+ time++;
+ assert.equal((await post('pair',{requestId})).status,403);
+ assert.deepEqual(await pending(),[]);
+});
+
+test('UDP retries preserve the decision and cannot reopen rejected or redeemed requests',async t=>{
+ const {discover,post,pending}=await discoveryRelay(t);
+ for(const action of ['approve','reject']){
+  const requestId='discovery-retry-'+action;
+  await discover(requestId);
+  assert.equal((await post('connection-requests/'+action,{requestId})).status,200);
+  await discover(requestId);
+  assert.deepEqual(await pending(),[]);
+  if(action==='approve'){
+   const attempts=await Promise.all([post('pair',{requestId}),post('pair',{requestId})]);
+   assert.deepEqual(attempts.map(item=>item.status).sort(),[200,403]);
+   await discover(requestId);
+  }
+  assert.equal((await post('pair',{requestId})).status,403);
+  assert.equal((await post('connection-requests/approve',{requestId})).status,404);
+  assert.deepEqual(await pending(),[]);
+ }
+});
+
+test('only the discovering phone can poll or redeem its approval over IPv4-mapped HTTP',async t=>{
+ const {discover,post}=await discoveryRelay(t);
+ const requestId='phone-owned-request-01';
+ await discover(requestId);
+ for(const action of ['approve','reject']){
+  assert.equal((await post('connection-requests/'+action,{requestId},'127.0.0.2')).status,403);
+ }
+ assert.equal((await post('pair',{requestId},'127.0.0.2')).status,403);
+ assert.equal((await post('connection-requests/approve',{requestId})).status,200);
+ assert.equal((await post('pair',{requestId},'127.0.0.2')).status,403);
+ const result=await post('pair',{requestId});
+ assert.equal(result.status,200);
+ assert.match(result.json.token,/^[a-f0-9]{48}$/);
+});
+
+test('discovery waits for local approval without consuming the manual pairing budget',async t=>{
+ const {port,discover,post,pending}=await discoveryRelay(t);
+ const requestId='phone-id-1234567890';
+ assert.equal(await discover(requestId),'LAN_AUDIO_HERE_V1:'+port+':'+requestId);
+ assert.deepEqual((await pending()).map(item=>item.requestId),[requestId]);
+ for(let i=0;i<12;i++){
+  const response=await post('pair',{requestId});
+  assert.equal(response.status,202);
+  assert.equal('token' in response.json,false);
+ }
+ assert.equal((await post('pair',{code:'246810'})).status,200);
+ assert.deepEqual(await post('connection-requests/approve',{requestId}),{status:200,json:{ok:true}});
+ assert.deepEqual(await pending(),[]);
+ assert.equal((await post('pair',{requestId})).status,200);
+});
 
 function get(port,{host=`localhost:${port}`,address='127.0.0.1',headers={}}={}){
  return new Promise((resolve,reject)=>{

@@ -36,7 +36,7 @@
     <section class="download-section" id="download">
       <div class="wrap">
         <div class="section-heading"><div><p class="eyebrow">01 / DOWNLOAD</p><h2>两端准备好，就能开始。</h2></div><div class="version-pill">测试版 <span data-version>加载中</span></div></div>
-        <p class="section-intro">电脑和手机各下载一份。此前已确认一加 ColorOS / Android 16 能连接电脑并持续发送数据；实际听音、延迟和后台表现仍待进一步确认。</p>
+        <p class="section-intro">把这个网页发给另一台电脑，下载 Windows 版即可。手机上安装同一版本的安卓 App。</p>
         <div class="download-grid">
           <article class="download-card featured">
             <div class="platform-top"><svg viewBox="0 0 24 24" width="32" height="32" aria-hidden="true"><path d="M2 4l9-1v8H2zm11-1l9-1v9h-9zM2 13h9v8l-9-1zm11 0h9v9l-9-1z" fill="currentColor"/></svg><span>电脑端</span></div>
@@ -53,24 +53,24 @@
             <small class="download-meta" data-size="android">公开安装文件尚未发布</small>
           </article>
         </div>
-        <div class="release-row"><p id="release-status" role="status">正在读取版本信息…</p><div><a id="release-link" class="hidden" target="_blank" rel="noopener noreferrer">版本说明 ↗</a><a id="checksum-link" class="hidden" target="_blank" rel="noopener noreferrer">SHA-256 校验文件 ↗</a></div></div>
+        <div class="release-row"><p id="release-status" role="status">正在读取版本信息…</p><div><button type="button" id="share-page">复制下载页链接</button><a id="release-link" class="hidden" target="_blank" rel="noopener noreferrer">版本说明 ↗</a><a id="checksum-link" class="hidden" target="_blank" rel="noopener noreferrer">SHA-256 校验文件 ↗</a></div></div>
         <div class="test-note"><b>这是测试版。</b> Windows 程序尚未代码签名，系统可能显示未知发布者。请核对本项目的下载地址和校验值。音频目前使用本地 HTTP，仅在可信局域网中使用。</div>
       </div>
     </section>
     <section class="guide wrap" id="guide">
       <div class="section-heading"><div><p class="eyebrow">02 / GET CONNECTED</p><h2>第一次连接，照着做。</h2></div><p class="heading-aside">先开电脑端，再开手机端。</p></div>
       <div class="steps">
-        <article class="step"><span class="step-number">01</span><div><h3>在电脑上打开局域听</h3><p>下载并双击 Windows EXE。监听台会显示手机应填写的局域网地址和六位配对码，保持电脑端运行。</p><div class="instruction-chip">手机连接地址 + 六位配对码</div></div></article>
+        <article class="step"><span class="step-number">01</span><div><h3>在电脑上打开局域听</h3><p>下载并双击 Windows EXE。监听台会显示手机连接信息，保持电脑端运行。</p><div class="instruction-chip">免安装，无需另装运行环境</div></div></article>
         <article class="step"><span class="step-number">02</span><div><h3>手机、电脑接入同一个局域网</h3><p>手机连接家庭或办公室 Wi-Fi。电脑也可以接在同一路由器的网线上；请避免访客网络和开启了设备隔离的热点。</p></div></article>
-        <article class="step"><span class="step-number">03</span><div><h3>安装安卓 APK，填写电脑信息</h3><p>在手机上安装并打开“局域听”，输入电脑监听台显示的完整地址及配对码。地址以电脑端显示为准，不能在手机上填写 localhost。</p><div class="instruction-chip">复制电脑上显示的地址，不需要自己猜 IP</div></div></article>
-        <article class="step"><span class="step-number">04</span><div><h3>选择声音来源，确认授权</h3><p>选择“手机内部声音”传输允许捕获的音乐、视频或游戏声音，或选择“麦克风”传输收音。点“配对并开始传音”，按系统弹窗授权。</p></div></article>
-        <article class="step"><span class="step-number">05</span><div><h3>电脑点“开始监听”</h3><p>在电脑监听台先连接设备，再开始监听，按需要调节音量。测试麦克风时建议电脑戴耳机，避免声音被手机再次收进去。</p><div class="instruction-chip success">结束使用时，在手机端停止传音</div></div></article>
+        <article class="step"><span class="step-number">03</span><div><h3>手机点“自动寻找电脑”</h3><p>安装并打开安卓 App，选择手机内部声音或麦克风。找到电脑后，点一次“连接”。</p><div class="instruction-chip">自动连接无需输入地址和配对码</div></div></article>
+        <article class="step"><span class="step-number">04</span><div><h3>电脑点“允许并监听”</h3><p>确认请求来自自己的手机，点“允许并监听”。两边谁先点都可以。请求在 60 秒后失效，超时请在手机上重新寻找。</p></div></article>
+        <article class="step"><span class="step-number">05</span><div><h3>手机按系统提示授权</h3><p>授权后即可传音。电脑默认使用 40 毫秒播放缓冲，声音断续时可切到 100 或 200 毫秒。测试麦克风时建议戴耳机。</p><div class="instruction-chip success">结束使用时，在手机端停止传音</div></div></article>
       </div>
     </section>
     <section class="faq-section" id="faq"><div class="wrap faq-layout">
       <div><p class="eyebrow">03 / NEED A HAND?</p><h2>连接遇到问题？</h2><p class="section-intro">先检查网络和权限，<br>再确认播放来源。</p></div>
       <div class="faq-list">
-        <details><summary>手机连不上电脑，怎么办？<span>+</span></summary><p>确认电脑端仍在运行，两端处于同一路由器下。手机应填写电脑显示的局域网地址，不能填写 127.0.0.1 或 localhost。检查路由器是否启用了访客网络／AP 隔离，并允许 Windows 程序通过专用网络防火墙；不要为此关闭整个防火墙。</p></details>
+        <details><summary>手机连不上电脑，怎么办？<span>+</span></summary><p>确认电脑端仍在运行，两端处于同一路由器下。自动寻找失败时，展开电脑上的“手动连接或下载手机安装包”，在手机里输入所示地址和六位配对码，电脑端展开“手动配对”后依次点“连接设备”和“开始监听”。检查路由器是否启用了访客网络／AP 隔离，并允许 Windows 程序通过专用网络防火墙；不要为此关闭整个防火墙。</p></details>
         <details><summary>显示正在传音，但电脑没有声音？<span>+</span></summary><p>先确认电脑已经开始监听且音量不为零。用手机“麦克风”模式说一句话，检查基础通路；若麦克风正常、内部声音静音，确认手机正在播放内容，并换一个允许捕获的应用。电话、受保护内容或禁止录制的应用声音不保证能传输。</p></details>
         <details><summary>一加／Android 16 锁屏后为什么停止？<span>+</span></summary><p>Android 15 QPR1 及更新系统可能在锁屏时结束媒体投影授权。切换到别的应用与锁屏是不同场景。看到共享结束提示时，请回到局域听重新授权，不要把它当成后台永久录音工具。</p></details>
         <details><summary>ColorOS 切到其他 App 后连接中断？<span>+</span></summary><p>确认录音和通知权限已允许，再检查系统是否限制了局域听的后台运行。不同 ColorOS 版本的设置入口可能不同，以手机实际设置为准。当前仍需在真实一加手机上确认后台表现，不能保证所有机型完全一致。</p></details>

@@ -17,7 +17,7 @@ public class AudioService extends Service {
     public static final String STATUS_ACTION = "local.lanaudio.STATUS";
     public static final String STOP_ACTION = "local.lanaudio.STOP";
     private static volatile boolean active;
-    private static volatile String message = "等待连接。电脑启动监听服务后，输入地址和配对码。";
+    private static volatile String message = "打开电脑端，再点“自动寻找电脑”。也可填写地址和配对码手动连接。";
     private final Handler main = new Handler(Looper.getMainLooper());
     private volatile CaptureSession session;
     public static boolean isActive() { return active; }
@@ -108,7 +108,8 @@ public class AudioService extends Service {
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build();
                 int minimum = AudioRecord.getMinBufferSize(48000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
                 if (minimum <= 0) throw new IOException("设备不支持 48kHz 音频采集");
-                AudioRecord.Builder builder = new AudioRecord.Builder().setAudioFormat(format).setBufferSizeInBytes(Math.max(minimum * 2, 7680));
+                int bufferBytes = Math.max(minimum, 3840);
+                if (canceled.get()) return;
                 if (internal) {
                     MediaProjectionManager manager = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
                     projection = manager.getMediaProjection(intent.getIntExtra("result", Activity.RESULT_CANCELED), intent.getParcelableExtra("projection"));
@@ -116,16 +117,20 @@ public class AudioService extends Service {
                     projection.registerCallback(new MediaProjection.Callback() {
                         @Override public void onStop() { cancel("系统已结束内部音频共享（锁屏或授权被撤回）。请返回 App 重新授权。"); }
                     }, main);
-                    builder.setAudioPlaybackCaptureConfig(new AudioPlaybackCaptureConfiguration.Builder(projection)
+                    AudioPlaybackCaptureConfiguration capture = new AudioPlaybackCaptureConfiguration.Builder(projection)
                             .addMatchingUsage(AudioAttributes.USAGE_MEDIA).addMatchingUsage(AudioAttributes.USAGE_GAME)
-                            .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN).build());
-                } else builder.setAudioSource(MediaRecorder.AudioSource.MIC);
+                            .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN).build();
+                    if (canceled.get()) return;
+                    recorder = new AudioRecord.Builder().setAudioFormat(format).setBufferSizeInBytes(bufferBytes)
+                            .setAudioPlaybackCaptureConfig(capture).build();
+                } else {
+                    recorder = createMicrophone(format, bufferBytes);
+                }
                 if (canceled.get()) return;
-                recorder = builder.build();
                 if (recorder.getState() != AudioRecord.STATE_INITIALIZED) throw new IOException("音频采集初始化失败");
                 upload = (HttpURLConnection) new URL(endpoint + "/api/audio").openConnection();
                 upload.setConnectTimeout(5000); upload.setReadTimeout(5000); upload.setInstanceFollowRedirects(false);
-                upload.setRequestMethod("POST"); upload.setDoOutput(true); upload.setChunkedStreamingMode(1920);
+                upload.setRequestMethod("POST"); upload.setDoOutput(true); upload.setChunkedStreamingMode(960);
                 upload.setRequestProperty("Authorization", "Bearer " + token);
                 upload.setRequestProperty("Content-Type", "application/octet-stream");
                 upload.setRequestProperty("X-Stream-Id", streamId);
@@ -136,7 +141,7 @@ public class AudioService extends Service {
                     if (canceled.get()) return;
                     recorder.startRecording();
                     if (recorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) throw new IOException("系统未能启动录音");
-                    byte[] buffer = new byte[1920];
+                    byte[] buffer = new byte[960];
                     while (!canceled.get()) {
                         int count = recorder.read(buffer, 0, buffer.length, AudioRecord.READ_BLOCKING);
                         if (canceled.get()) break;
@@ -166,6 +171,21 @@ public class AudioService extends Service {
             }
         }
 
+        @androidx.annotation.RequiresPermission(android.Manifest.permission.RECORD_AUDIO)
+        private AudioRecord createMicrophone(AudioFormat format, int bufferBytes) {
+            AudioRecord raw = null;
+            try {
+                raw = new AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.UNPROCESSED)
+                        .setAudioFormat(format).setBufferSizeInBytes(bufferBytes).build();
+                if (raw.getState() == AudioRecord.STATE_INITIALIZED) return raw;
+            } catch (UnsupportedOperationException | IllegalArgumentException | IllegalStateException unsupported) {
+                // Some devices reject the raw source in build() instead of returning an uninitialized recorder.
+            }
+            if (raw != null) raw.release();
+            return new AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.MIC)
+                    .setAudioFormat(format).setBufferSizeInBytes(bufferBytes).build();
+        }
+
         private void checkConnection(String endpoint, String token) {
             if (canceled.get()) return;
             if (SystemClock.elapsedRealtime() - lastWrite > 8000) { cancel("传音超时，请检查 Wi-Fi 后重连"); return; }
@@ -175,7 +195,7 @@ public class AudioService extends Service {
                 connection.setConnectTimeout(2000); connection.setReadTimeout(2000); connection.setInstanceFollowRedirects(false);
                 connection.setRequestProperty("Authorization", "Bearer " + token);
                 int response = connection.getResponseCode();
-                if (response != 200) throw new IOException(response == 401 ? "配对失效，请重新输入配对码" : "电脑状态查询失败（HTTP " + response + "）");
+                if (response != 200) throw new IOException(response == 401 ? "连接失效，请重新寻找电脑或手动配对" : "电脑状态查询失败（HTTP " + response + "）");
                 JSONObject status = new JSONObject(MainActivity.readText(connection.getInputStream()));
                 if (canceled.get()) return;
                 if (streamId.equals(status.optString("activeStreamId"))) {
@@ -185,7 +205,7 @@ public class AudioService extends Service {
                             lastWakeRenewed = SystemClock.elapsedRealtime();
                         }
                     }
-                    if (!confirmed) { confirmed = true; report("正在传音 · " + (internal ? "内部声音" : "麦克风") + " · 48 kHz / 单声道"); }
+                    if (!confirmed) { confirmed = true; report("正在传音 · " + (internal ? "内部声音" : "麦克风") + " · 48 kHz / 单声道 / 10 ms 帧"); }
                 } else if (status.optBoolean("streaming")) cancel("另一台设备正在传音，请先停止它再重试");
                 else if (confirmed) cancel("电脑已断开音频流，请重新开始");
                 else if (SystemClock.elapsedRealtime() - startedAt > 5000) cancel("电脑未接受音频，请检查电脑端版本");

@@ -1,13 +1,58 @@
 const $=id=>document.getElementById(id);
-let token='',session=null,timer,pairing=false;
+let token='',session=null,timer,guideTimer,pairing=false;
+let lastGuide='',guideRequest=0,decisionPending=false;
 const message=text=>{$('message').textContent=text;};
 const headers=()=>({Authorization:`Bearer ${token}`});
 
+async function decideRequest(item,allow,approve,reject){
+ if(decisionPending||pairing)return;
+ decisionPending=true;approve.disabled=reject.disabled=true;
+ try{
+  const response=await fetch('/api/connection-requests/'+(allow?'approve':'reject'),{
+   method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId:item.requestId})
+  });
+  if(!response.ok)throw Error('连接请求已失效，请在手机上重新寻找电脑。');
+  if(allow){
+   if(!token)await pairDevice($('pairing-code').textContent);
+   if(token&&!session)void startListening();
+   $('connection-note').textContent='已允许这台手机。请在手机上点“连接”，按系统提示授权。';
+  }else $('connection-note').textContent='已忽略这次请求。';
+ }catch(error){$('connection-note').textContent=error.message;}
+ finally{
+  decisionPending=false;approve.disabled=reject.disabled=false;
+  await showConnectionGuide();
+ }
+}
+
+function renderPairRequests(items){
+ const box=$('quick-pairing'),list=$('pair-requests');list.textContent='';
+ if(!items.length){box.hidden=true;return;}
+ box.hidden=false;
+ for(const item of items){
+  const row=document.createElement('div');row.className='pair-request';
+  const text=document.createElement('span');text.textContent=`手机 ${item.address} 请求一键连接`;
+  const approve=document.createElement('button');approve.type='button';approve.textContent='允许并监听';
+  const reject=document.createElement('button');reject.type='button';reject.className='secondary';reject.textContent='忽略';
+  approve.onclick=()=>decideRequest(item,true,approve,reject);
+  reject.onclick=()=>decideRequest(item,false,approve,reject);
+  row.append(text,approve,reject);list.append(row);
+ }
+}
+
 async function showConnectionGuide(){
+ if(decisionPending)return;
+ const attempt=++guideRequest;
  const guide=$('connection-guide');
  try{
-  const response=await fetch('/api/connection-info');if(!response.ok){guide.hidden=true;return;}
+  const response=await fetch('/api/connection-info');
+  if(attempt!==guideRequest||decisionPending)return;
+  if(!response.ok){guide.hidden=true;return;}
   const info=await response.json();
+  if(attempt!==guideRequest||decisionPending)return;
+  const snapshot=JSON.stringify(info);
+  if(snapshot===lastGuide){guide.hidden=false;return;}
+  if(!lastGuide)$('manual-pairing').open=false;
+  lastGuide=snapshot;
   $('pairing-code').textContent=info.pairingCode;
   if(!$('code').value)$('code').value=info.pairingCode;
   const addresses=$('lan-addresses');addresses.textContent='';
@@ -19,10 +64,12 @@ async function showConnectionGuide(){
    row.append(text,copy);addresses.append(row);
   }
   if(!info.lanUrls.length)addresses.textContent='未发现局域网地址，请检查电脑的 Wi-Fi 或网线连接。';
+  renderPairRequests(info.pendingRequests||[]);
   guide.hidden=false;
- }catch{guide.hidden=true;}
+ }catch{if(attempt===guideRequest)guide.hidden=true;}
 }
 void showConnectionGuide();
+guideTimer=setInterval(()=>{void showConnectionGuide();},1000);
 
 function stop(text='监听已停止，可再次点击开始监听。'){
  const previous=session;session=null;
@@ -33,10 +80,10 @@ function stop(text='监听已停止，可再次点击开始监听。'){
  message(text);
 }
 
-$('pair').onclick=async()=>{
+async function pairDevice(code){
  if(pairing)return;pairing=true;$('pair').disabled=true;
  try{
-  const res=await fetch('/api/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:$('code').value})});
+  const res=await fetch('/api/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code})});
   const result=await res.json();if(!res.ok)throw Error(result.error);
   stop();token=result.token;$('listen').disabled=false;$('status').textContent='已配对';
   message('配对成功。点击开始监听，再在安卓手机上开始传音。');
@@ -50,9 +97,10 @@ $('pair').onclick=async()=>{
    }
   },1500);
  }catch(e){message(e.message);}finally{pairing=false;$('pair').disabled=false;}
-};
+}
+$('pair').onclick=()=>pairDevice($('code').value);
 
-$('listen').onclick=async()=>{
+async function startListening(){
  if(!token||session)return;
  const current={controller:new AbortController(),context:null,gain:null};session=current;
  $('listen').disabled=true;$('stop').disabled=false;$('status').textContent='正在开启监听';
@@ -61,6 +109,8 @@ $('listen').onclick=async()=>{
   await current.context.resume();if(session!==current)return;
   await current.context.audioWorklet.addModule('/player.js');if(session!==current)return;
   const player=new AudioWorkletNode(current.context,'pcm-player',{outputChannelCount:[1]});
+  current.player=player;
+  configureBuffer();
   current.gain=current.context.createGain();current.gain.gain.value=$('volume').value/100;player.connect(current.gain).connect(current.context.destination);
   const res=await fetch('/api/listen',{headers:headers(),signal:current.controller.signal});
   if(!res.ok)throw Error('监听连接失败');if(session!==current){await res.body.cancel();return;}
@@ -74,7 +124,12 @@ $('listen').onclick=async()=>{
   }
   if(session===current)stop('监听连接已结束，请重新开始。');
  }catch(e){if(session===current)stop(e.name==='AbortError'?'监听已停止。':e.message);}
-};
+}
+$('listen').onclick=startListening;
+function configureBuffer(){
+ session?.player?.port.postMessage({type:'config',bufferMs:Number($('buffer').value)||40});
+}
+$('buffer').onchange=configureBuffer;
 $('stop').onclick=()=>stop();
 $('volume').oninput=()=>{$('vol').textContent=`${$('volume').value}%`;if(session?.gain)session.gain.gain.value=$('volume').value/100;};
-window.addEventListener('pagehide',()=>{clearInterval(timer);stop();});
+window.addEventListener('pagehide',()=>{clearInterval(timer);clearInterval(guideTimer);stop();});

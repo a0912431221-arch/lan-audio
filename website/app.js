@@ -1,5 +1,16 @@
 import { resolveRelease } from './release-config.mjs';
 const status = document.querySelector('#release-status');
+const share = document.querySelector('#share-page');
+share?.addEventListener('click', async () => {
+  const url = new URL('./#download', location.href).href;
+  try {
+    await navigator.clipboard.writeText(url);
+    share.textContent = '已复制，可发给其他电脑';
+    setTimeout(() => { share.textContent = '复制下载页链接'; }, 2500);
+  } catch {
+    window.prompt('复制这个下载页链接发给其他电脑', url);
+  }
+});
 function showLink(element, url) {
   if (!url) return;
   element.href = url; element.classList.remove('hidden');

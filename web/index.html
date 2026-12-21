@@ -1,1 +1,54 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>局域听 · LAN Audio</title><link rel="stylesheet" href="/style.css"></head><body><main><header><div class="logo">◉</div><span>局域听 <small>LAN AUDIO / ANDROID → PC</small></span><span class="badge">局域网直连</span></header><section class="hero"><p class="eyebrow">让声音，跨过设备。</p><h1>手机的声音，<br>在电脑里听见。</h1><p>同一个 Wi-Fi，连接你的安卓手机。<br>内部音频与麦克风，由你选择。</p><aside id="connection-guide" class="connection-guide" hidden aria-label="手机连接信息"><h2>手机连接信息</h2><p id="connection-note">手机与电脑连接同一 Wi-Fi。在安卓 App 中填写下面的电脑地址和配对码。</p><label>电脑地址</label><div id="lan-addresses"></div><label>本次配对码</label><strong id="pairing-code" class="pairing-code"></strong><p>手机浏览器打开电脑地址，可下载安卓 APK。此信息仅在电脑本机显示。</p></aside></section><section class="panel"><div class="title"><h2>电脑监听台</h2><span id="status">等待配对</span></div><label for="code">输入本次 6 位配对码（电脑本机会自动填入）</label><div class="row"><input id="code" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="off"><button id="pair">连接设备</button></div><div class="visual" id="visual"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="row"><button id="listen" disabled>开始监听</button><button class="secondary" id="stop" disabled>停止</button></div><label for="volume">监听音量 <span id="vol">80%</span></label><input id="volume" type="range" min="0" max="100" value="80"><div class="metrics"><div><b>48 kHz</b><small>采样率 · 单声道</small></div><div><b id="traffic">0 KB</b><small>已传输音频</small></div><div><b id="state">未连接</b><small>手机状态</small></div></div><p id="message" role="status">配对后点击开始监听，再在安卓 App 中开始传音。</p></section><footer><a href="/download/android">下载安卓 APK</a><br>01 电脑启动服务　→　02 安卓填写地址与配对码　→　03 开始传音<br><small>音频通过本机服务转发，不上传云端。第一版为局域网 PCM 传输。</small></footer></main><script type="module" src="/app.js"></script></body></html>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>局域听 · LAN Audio</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main>
+  <header><div class="logo">◉</div><span>局域听 <small>LAN AUDIO / ANDROID → PC</small></span><span class="badge">局域网直连</span></header>
+  <section class="hero">
+    <p class="eyebrow">让声音，跨过设备。</p>
+    <h1>手机的声音，<br>在电脑里听见。</h1>
+    <p>手机和电脑连上同一个 Wi-Fi，<br>再在安卓 App 里点“自动寻找电脑”。</p>
+    <aside id="connection-guide" class="connection-guide" hidden aria-label="手机连接信息">
+      <h2>手机连接</h2>
+      <div id="quick-pairing" class="quick-pairing" hidden>
+        <div id="pair-requests" aria-live="polite"></div>
+        <p>只允许你认识的手机。允许后，电脑会开启监听。</p>
+      </div>
+      <p id="connection-note" role="status">等待手机请求。电脑点一次“允许并监听”，手机点“连接”即可。</p>
+      <details>
+        <summary>手动连接或下载手机安装包</summary>
+        <label>电脑地址</label><div id="lan-addresses"></div>
+        <label>本次配对码</label><strong id="pairing-code" class="pairing-code"></strong>
+        <p>可在手机浏览器打开上面的地址下载 APK。手动连接时，在手机 App 输入地址和配对码，再在右侧连接设备并开始监听。</p>
+      </details>
+    </aside>
+  </section>
+  <section class="panel">
+    <div class="title"><h2>电脑监听台</h2><span id="status">等待配对</span></div>
+    <details id="manual-pairing" open>
+      <summary>手动配对</summary>
+      <label for="code">本次 6 位配对码（本机自动填入）</label>
+      <div class="row"><input id="code" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="off"><button id="pair">连接设备</button></div>
+    </details>
+    <div class="visual" id="visual" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    <div class="row"><button id="listen" disabled>开始监听</button><button class="secondary" id="stop" disabled>停止</button></div>
+    <label for="volume">监听音量 <span id="vol">80%</span></label><input id="volume" type="range" min="0" max="100" value="80">
+    <label for="buffer">播放缓冲</label>
+    <select id="buffer"><option value="40" selected>低延迟 · 40 ms</option><option value="100">均衡 · 100 ms</option><option value="200">稳定 · 200 ms</option></select>
+    <div class="metrics">
+      <div><b>48 kHz</b><small>采样率 · 单声道</small></div>
+      <div><b id="traffic">0 KB</b><small>已传输音频</small></div>
+      <div><b id="state">未连接</b><small>手机状态</small></div>
+    </div>
+    <p id="message" role="status">同一局域网内使用。手机开始传音后，可调节音量和播放缓冲。</p>
+  </section>
+  <footer><a href="/download/android">下载安卓 APK</a><br>01 手机寻找电脑　→　02 电脑允许并监听　→　03 手机连接并授权<br><small>声音只在局域网内传输。请使用可信网络。</small></footer>
+</main>
+<script type="module" src="/app.js"></script>
+</body>
+</html>
