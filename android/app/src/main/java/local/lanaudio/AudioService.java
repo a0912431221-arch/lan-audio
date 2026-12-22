@@ -203,7 +203,6 @@ public class AudioService extends Service {
                         if (canceled.get()) return;
                         saved.verifiedAddress(link.address, initial.peer);
                     } else {
-                        if (client.wifi() != initial.networkId) throw new IOException("Wi-Fi 已改变");
                         link = initial;
                     }
                     if (canceled.get()) return;
@@ -271,7 +270,7 @@ public class AudioService extends Service {
             }
 
             void stream() throws IOException, InterruptedException {
-                Socket socket = client.uploadSocket();
+                Socket socket = client.uploadSocket(link);
                 PcmUpload upload = new PcmUpload(socket, link.address, link.token, streamId);
                 if (canceled.get()) return;
                 // The response reader catches an early rejection without waiting for the next status poll.

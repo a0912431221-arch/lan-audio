@@ -165,7 +165,7 @@ public class MainActivity extends Activity {
     }
     private static String reason(Exception error) {
         if (error.getClass() == IOException.class || error instanceof LanClient.Unrecognized) return error.getMessage();
-        return "电脑未响应，请检查局域网地址和 Wi-Fi";
+        return "电脑未响应，请检查局域网地址、Wi-Fi/VPN 和防火墙";
     }
 
     private void scheduleCheck(long delay) {
@@ -197,7 +197,7 @@ public class MainActivity extends Activity {
                     if (!current(attempt)) return;
                     checking = false; client = null; worker = null; refreshStatus();
                     remembered.setText(error instanceof LanClient.Unrecognized ? "电脑不认可此手机，请重新配对。"
-                            : "已记住电脑，暂未连上。请检查同一 Wi-Fi 和电脑端。");
+                            : "已记住电脑，暂未连上。请检查同一 Wi-Fi/VPN、电脑端和防火墙。");
                     scheduleCheck(5000);
                 });
             }
@@ -212,7 +212,7 @@ public class MainActivity extends Activity {
         String preferred = address.getText().toString().trim();
         String requestId = TrustedPeer.nonce();
         long started = SystemClock.elapsedRealtime();
-        searching = true; refreshStatus(); show("正在通过 Wi-Fi 寻找电脑…");
+        searching = true; refreshStatus(); show("正在通过 Wi-Fi/VPN 寻找电脑…");
         LanClient lookup = new LanClient(this);
         client = lookup;
         worker = new Thread(() -> {

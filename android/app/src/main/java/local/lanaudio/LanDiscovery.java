@@ -7,7 +7,7 @@ import java.util.Collection;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 
-/** IPv4 discovery on a socket already bound to the selected Wi-Fi network. */
+/** IPv4 discovery on a socket already bound to the selected LAN or VPN route. */
 final class LanDiscovery {
     static final int PORT = 8789;
     static final String GROUP = "239.255.87.89";
@@ -27,7 +27,14 @@ final class LanDiscovery {
     }
 
     static boolean isLocal(InetAddress address) {
-        return address instanceof Inet4Address && (address.isSiteLocalAddress() || address.isLinkLocalAddress());
+        if (!(address instanceof Inet4Address)) return false;
+        if (address.isSiteLocalAddress() || address.isLinkLocalAddress()) return true;
+        byte[] bytes = address.getAddress();
+        int first = bytes[0] & 255, second = bytes[1] & 255;
+        // Tailscale and some other VPN overlays use the shared CGNAT range.
+        if (first == 100 && second >= 64 && second <= 127) return true;
+        // WireGuard/TUN implementations sometimes expose RFC 2544's benchmark range.
+        return first == 198 && second >= 18 && second <= 19;
     }
 
     static InetAddress broadcast(InetAddress address, int prefix) throws UnknownHostException {

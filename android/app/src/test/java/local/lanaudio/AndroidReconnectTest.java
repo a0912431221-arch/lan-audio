@@ -90,6 +90,8 @@ public final class AndroidReconnectTest {
         reject(() -> LanDiscovery.parse("https://office-pc"), "unsupported scheme");
         reject(() -> LanDiscovery.parse("192.168.0.5:8787/other"), "path forbidden");
         check(!LanDiscovery.isLocal(InetAddress.getByName("8.8.8.8")), "public address forbidden");
+        check(LanDiscovery.isLocal(InetAddress.getByName("100.64.12.3")), "VPN CGNAT address accepted");
+        check(LanDiscovery.isLocal(InetAddress.getByName("198.18.0.7")), "VPN benchmark address accepted");
         InetAddress host = InetAddress.getByName("192.168.8.4");
         check(LanDiscovery.broadcast(host, 23).getHostAddress().equals("192.168.9.255"), "Wi-Fi subnet broadcast");
         check(LanDiscovery.broadcast(host, 31) == null, "point-to-point network has no broadcast");

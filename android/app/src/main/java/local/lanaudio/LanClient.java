@@ -6,6 +6,7 @@ import android.net.LinkAddress;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.RouteInfo;
 import android.net.wifi.WifiManager;
 import android.os.SystemClock;
 import java.io.*;
@@ -17,18 +18,45 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** All requests in one attempt use the same physical Wi-Fi route, including when mobile data is the default. */
+/** All requests in one attempt use the same selected LAN or VPN route. */
 final class LanClient implements AutoCloseable {
+    static final class Route {
+        final Network network;
+        final LinkProperties properties;
+        final boolean vpn;
+        final boolean wifi;
+
+        Route(Network network, LinkProperties properties, boolean vpn, boolean wifi) {
+            this.network = network;
+            this.properties = properties;
+            this.vpn = vpn;
+            this.wifi = wifi;
+        }
+    }
+
+    static final class Resolved {
+        final String endpoint;
+        final Route route;
+
+        Resolved(String endpoint, Route route) {
+            this.endpoint = endpoint;
+            this.route = route;
+        }
+    }
+
     static final class Link {
         final String address, token;
         final TrustedPeer peer;
         final long networkId;
+        final Route route;
 
         Link(String address, String token, TrustedPeer peer, long networkId) {
-            this.address = address;
-            this.token = token;
-            this.peer = peer;
-            this.networkId = networkId;
+            this(address, token, peer, networkId, null);
+        }
+
+        Link(String address, String token, TrustedPeer peer, long networkId, Route route) {
+            this.address = address; this.token = token; this.peer = peer;
+            this.networkId = networkId; this.route = route;
         }
     }
 
@@ -61,55 +89,104 @@ final class LanClient implements AutoCloseable {
 
     boolean isClosed() { return closed.get(); }
 
-    @SuppressWarnings("deprecation")
-    long wifi() throws IOException {
-        ensureOpen();
-        if (network != null) return network.getNetworkHandle();
+    private ConnectivityManager connectivity() throws IOException {
         ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
-        if (manager != null) {
-            Set<Network> available = new LinkedHashSet<>();
-            Network active = manager.getActiveNetwork();
-            if (active != null) available.add(active);
-            Collections.addAll(available, manager.getAllNetworks());
-            for (Network candidate : available) {
-                NetworkCapabilities caps = manager.getNetworkCapabilities(candidate);
-                if (caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-                        || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue;
-                LinkProperties link = manager.getLinkProperties(candidate);
-                if (link == null) continue;
-                for (LinkAddress local : link.getLinkAddresses()) {
-                    if (!(local.getAddress() instanceof Inet4Address)) continue;
-                    network = candidate;
-                    properties = link;
-                    return candidate.getNetworkHandle();
-                }
-            }
-        }
-        throw new IOException("未连接 Wi-Fi，请将手机与电脑连接至同一局域网");
+        if (manager == null) throw new IOException("系统没有可用的网络管理器");
+        return manager;
     }
 
-    private String resolve(String raw) throws IOException {
+    private List<Route> routes() throws IOException {
+        ConnectivityManager manager = connectivity();
+        Set<Network> available = new LinkedHashSet<>();
+        Network active = manager.getActiveNetwork();
+        if (active != null) available.add(active);
+        Collections.addAll(available, manager.getAllNetworks());
+        List<Route> result = new ArrayList<>();
+        for (Network candidate : available) {
+            NetworkCapabilities caps = manager.getNetworkCapabilities(candidate);
+            if (caps == null) continue;
+            boolean wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
+            boolean vpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+            if (!wifi && !vpn) continue;
+            LinkProperties link = manager.getLinkProperties(candidate);
+            if (link == null || link.getLinkAddresses().stream().noneMatch(item -> item.getAddress() instanceof Inet4Address)) continue;
+            result.add(new Route(candidate, link, vpn, wifi));
+        }
+        result.sort((left, right) -> Boolean.compare(right.wifi && !right.vpn, left.wifi && !left.vpn));
+        if (result.isEmpty()) throw new IOException("未找到可用的 Wi-Fi 或 VPN 网络");
+        return result;
+    }
+
+    @SuppressWarnings("deprecation")
+    long selectRoute() throws IOException {
+        ensureOpen();
+        Route selected = routes().get(0);
+        network = selected.network;
+        properties = selected.properties;
+        return selected.network.getNetworkHandle();
+    }
+
+    private Resolved resolve(String raw) throws IOException {
         URI uri = LanDiscovery.parse(raw);
-        for (InetAddress address : network.getAllByName(uri.getHost())) {
-            if (LanDiscovery.isLocal(address)) return "http://" + address.getHostAddress() + ":" + uri.getPort();
+        List<Route> candidates = routes();
+        InetAddress chosen = null;
+        Route chosenRoute = null;
+        int chosenSpecificity = -1;
+        for (Route candidate : candidates) {
+            try {
+                for (InetAddress address : candidate.network.getAllByName(uri.getHost())) {
+                    if (!LanDiscovery.isLocal(address)) continue;
+                    int specificity = routeSpecificity(candidate.properties, address);
+                    if (specificity > chosenSpecificity || (specificity == chosenSpecificity
+                            && chosenRoute != null && chosenRoute.vpn && !candidate.vpn)) {
+                        chosen = address; chosenRoute = candidate; chosenSpecificity = specificity;
+                    }
+                }
+            } catch (IOException | RuntimeException ignored) { /* Try the other physical or VPN route. */ }
+        }
+        if (chosen != null) {
+            network = chosenRoute.network; properties = chosenRoute.properties;
+            return new Resolved("http://" + chosen.getHostAddress() + ":" + uri.getPort(), chosenRoute);
         }
         throw new IOException("仅支持局域网 IPv4 地址");
     }
 
+    private static int routeSpecificity(LinkProperties link, InetAddress address) {
+        int best = -1;
+        for (RouteInfo route : link.getRoutes()) if (route.matches(address))
+            best = Math.max(best, route.getDestination().getPrefixLength());
+        for (LinkAddress local : link.getLinkAddresses()) {
+            if (sameSubnet(local.getAddress(), address, local.getPrefixLength()))
+                best = Math.max(best, local.getPrefixLength());
+        }
+        return best;
+    }
+
+    private static boolean sameSubnet(InetAddress left, InetAddress right, int prefix) {
+        if (!(left instanceof Inet4Address) || !(right instanceof Inet4Address) || prefix < 0 || prefix > 32)
+            return false;
+        byte[] a = left.getAddress(), b = right.getAddress();
+        int whole = prefix / 8, remainder = prefix % 8;
+        for (int i = 0; i < whole; i++) if (a[i] != b[i]) return false;
+        int mask = (255 << (8 - remainder)) & 255;
+        return remainder == 0 || ((a[whole] & 255) & mask) == ((b[whole] & 255) & mask);
+    }
+
     /** Only an explicit discovery has a requestId. A remembered PC is always looked up silently. */
     Link discover(String preferred, String requestId, boolean explicitAddress) throws IOException, InterruptedException {
-        wifi();
-        String target = explicitAddress ? resolve(preferred) : null;
-        return search(target == null ? preferred : target, requestId, null, false, target);
+        selectRoute();
+        Resolved target = explicitAddress ? resolve(preferred) : null;
+        return search(target == null ? preferred : target.endpoint, requestId, null, false,
+                target == null ? null : target.endpoint, target == null ? null : target.route);
     }
 
     Link known(String preferred, TrustedPeer peer, boolean readyOnly) throws IOException, InterruptedException {
-        return search(preferred, null, Objects.requireNonNull(peer), readyOnly, null);
+        return search(preferred, null, Objects.requireNonNull(peer), readyOnly, null, null);
     }
 
-    private Link search(String preferred, String requestId, TrustedPeer peer, boolean readyOnly, String target)
+    private Link search(String preferred, String requestId, TrustedPeer peer, boolean readyOnly, String target, Route targetRoute)
             throws IOException, InterruptedException {
-        long networkId = wifi();
+        selectRoute();
         BlockingQueue<Link> results = new LinkedBlockingQueue<>(1);
         Set<String> tested = ConcurrentHashMap.newKeySet();
         AtomicBoolean revoked = new AtomicBoolean();
@@ -118,31 +195,34 @@ final class LanClient implements AutoCloseable {
             if (!preferred.isEmpty()) {
                 workers.submit(() -> {
                     try {
-                        String endpoint = resolve(preferred);
+                        Resolved resolved = resolve(preferred);
+                        String endpoint = resolved.endpoint;
                         if (peer != null) {
-                            if (tested.add(endpoint)) authenticateCandidate(endpoint, peer, readyOnly, results, revoked);
+                            if (tested.add(endpoint)) authenticateCandidate(endpoint, peer, readyOnly, results, revoked, resolved.route);
                         } else {
                             JSONObject body = new JSONObject().put("requestId", requestId);
-                            Response reply = request(endpoint, "/api/connection-requests", body, null, 1800);
+                            Response reply = request(endpoint, "/api/connection-requests", body, null, 1800, resolved.route);
                             if (reply.code == 200 && requestId.equals(reply.data.optString("requestId")))
-                                results.offer(new Link(endpoint, null, null, networkId));
+                                results.offer(new Link(endpoint, null, null, resolved.route.network.getNetworkHandle(), resolved.route));
                         }
                     } catch (IOException | JSONException ignored) { /* UDP may still succeed. */ }
                 });
             }
-            workers.submit(() -> {
+            List<Route> scanRoutes = target != null
+                    ? List.of(targetRoute == null ? new Route(network, properties, false, true) : targetRoute) : routes();
+            for (Route route : scanRoutes) workers.submit(() -> {
                 try {
-                    scan(preferred, requestId, target != null, (address, port) -> {
+                    scan(route, preferred, requestId, target != null, (address, port) -> {
                         if (!LanDiscovery.isLocal(address) || isClosed() || workers.isShutdown()) return;
                         String endpoint = "http://" + address.getHostAddress() + ":" + port;
                         if (target != null && !target.equals(endpoint)) return;
-                        if (peer == null) results.offer(new Link(endpoint, null, null, networkId));
+                        if (peer == null) results.offer(new Link(endpoint, null, null, route.network.getNetworkHandle(), route));
                         else if (tested.size() < 32 && tested.add(endpoint)) {
-                            workers.submit(() -> authenticateCandidate(endpoint, peer, readyOnly, results, revoked));
+                            workers.submit(() -> authenticateCandidate(endpoint, peer, readyOnly, results, revoked, route));
                         }
                     });
                 } catch (IOException | SecurityException | RejectedExecutionException ignored) {
-                    // A missing multicast route or an unavailable UDP socket must not cancel HTTP.
+                    // A missing route or an unavailable UDP socket must not cancel HTTP.
                 }
             });
             Link result = results.poll(peer == null ? 2550 : 3250, TimeUnit.MILLISECONDS);
@@ -157,19 +237,19 @@ final class LanClient implements AutoCloseable {
     }
 
     private void authenticateCandidate(String endpoint, TrustedPeer peer, boolean readyOnly,
-                                       BlockingQueue<Link> results, AtomicBoolean revoked) {
+                                       BlockingQueue<Link> results, AtomicBoolean revoked, Route route) {
         if (!results.isEmpty()) return;
-        try { results.offer(authenticate(endpoint, peer, readyOnly)); }
+        try { results.offer(authenticate(endpoint, peer, readyOnly, route)); }
         catch (Unrecognized denied) { /* An unverified candidate cannot revoke a pairing. */ }
         catch (Revoked denied) { revoked.set(true); }
         catch (IOException ignored) { /* A response is only a candidate until the proof checks out. */ }
     }
 
-    private void scan(String preferred, String requestId, boolean directedOnly, java.util.function.BiConsumer<InetAddress, Integer> onReply)
+    private void scan(Route routeChoice, String preferred, String requestId, boolean directedOnly, java.util.function.BiConsumer<InetAddress, Integer> onReply)
             throws IOException {
         LinkedHashSet<InetAddress> targets = new LinkedHashSet<>();
         if (!directedOnly) {
-            for (LinkAddress local : properties.getLinkAddresses()) {
+            for (LinkAddress local : routeChoice.properties.getLinkAddresses()) {
                 InetAddress directed = LanDiscovery.broadcast(local.getAddress(), local.getPrefixLength());
                 if (directed != null) targets.add(directed);
             }
@@ -188,15 +268,15 @@ final class LanClient implements AutoCloseable {
         WifiManager.MulticastLock lock = null;
         MulticastSocket socket = new MulticastSocket(0);
         sockets.add(socket);
-        try (MulticastSocket route = socket) {
+        try (MulticastSocket bound = socket) {
             ensureOpen();
-            network.bindSocket(route);
-            try { route.setBroadcast(true); } catch (SocketException ignored) { }
+            routeChoice.network.bindSocket(socket);
+            try { bound.setBroadcast(true); } catch (SocketException ignored) { }
             try {
-                String name = properties.getInterfaceName();
+                String name = routeChoice.properties.getInterfaceName();
                 NetworkInterface nic = name == null ? null : NetworkInterface.getByName(name);
-                if (nic != null) route.setNetworkInterface(nic);
-                route.setTimeToLive(1);
+                if (nic != null) bound.setNetworkInterface(nic);
+                bound.setTimeToLive(1);
             } catch (IOException | RuntimeException ignored) { }
             try {
                 WifiManager wifi = context.getSystemService(WifiManager.class);
@@ -206,7 +286,7 @@ final class LanClient implements AutoCloseable {
                     lock.acquire();
                 }
             } catch (RuntimeException ignored) { /* Unicast responses may still work without a lock. */ }
-            LanDiscovery.scan(route, targets, LanDiscovery.PORT, requestId, 1950, onReply);
+            LanDiscovery.scan(bound, targets, LanDiscovery.PORT, requestId, 1950, onReply);
         } finally {
             sockets.remove(socket);
             if (lock != null) try { if (lock.isHeld()) lock.release(); } catch (RuntimeException ignored) { }
@@ -214,8 +294,10 @@ final class LanClient implements AutoCloseable {
     }
 
     Link pair(String raw, String pin, String requestId, long deadline) throws IOException, InterruptedException {
-        long networkId = wifi();
-        String endpoint = resolve(raw);
+        selectRoute();
+        Resolved resolved = resolve(raw);
+        String endpoint = resolved.endpoint;
+        long networkId = resolved.route.network.getNetworkHandle();
         try {
             JSONObject payload = new JSONObject().put("remember", true);
             if (requestId != null) payload.put("requestId", requestId);
@@ -223,13 +305,13 @@ final class LanClient implements AutoCloseable {
             while (true) {
                 long remaining = deadline == 0 ? 5000 : deadline - SystemClock.elapsedRealtime();
                 if (remaining <= 0) throw new IOException("连接请求已过期，请重新寻找电脑");
-                Response result = request(endpoint, "/api/pair", payload, null, (int) Math.min(5000, remaining));
+                Response result = request(endpoint, "/api/pair", payload, null, (int) Math.min(5000, remaining), resolved.route);
                 if (result.code == 200) {
                     String token = pcmToken(result.data);
                     TrustedPeer peer = null;
                     if (result.data.has("deviceId") || result.data.has("deviceSecret"))
                         peer = new TrustedPeer(result.data.optString("deviceId"), result.data.optString("deviceSecret"));
-                    return new Link(endpoint, token, peer, networkId);
+                    return new Link(endpoint, token, peer, networkId, resolved.route);
                 }
                 if (result.code == 403 || result.code == 410) throw new IOException("电脑已拒绝或请求已过期，请重新寻找电脑");
                 if (result.code == 401) throw new IOException("配对码错误");
@@ -240,23 +322,23 @@ final class LanClient implements AutoCloseable {
         } catch (JSONException invalid) { throw new IOException("配对响应无效"); }
     }
 
-    private Link authenticate(String endpoint, TrustedPeer peer, boolean readyOnly) throws IOException {
+    private Link authenticate(String endpoint, TrustedPeer peer, boolean readyOnly, Route route) throws IOException {
         try {
             String nonce = TrustedPeer.nonce();
             JSONObject body = new JSONObject().put("deviceId", peer.id).put("clientNonce", nonce);
-            JSONObject challenge = reconnect(endpoint, body, peer);
+            JSONObject challenge = reconnect(endpoint, body, peer, route);
             String server = challenge.optString("serverNonce");
             TrustedPeer.Challenge verified = peer.verify(nonce, server, challenge.optString("proof"));
-            if (readyOnly) return new Link(endpoint, null, peer, network.getNetworkHandle());
+            if (readyOnly) return new Link(endpoint, null, peer, route.network.getNetworkHandle(), route);
             body.put("serverNonce", server).put("proof", verified.phoneProof());
-            JSONObject session = reconnect(endpoint, body, peer);
+            JSONObject session = reconnect(endpoint, body, peer, route);
             String token = verified.accept(pcmToken(session), session.optString("proof"));
-            return new Link(endpoint, token, peer, network.getNetworkHandle());
+            return new Link(endpoint, token, peer, route.network.getNetworkHandle(), route);
         } catch (JSONException invalid) { throw new IOException("电脑身份验证响应无效"); }
     }
 
-    private JSONObject reconnect(String endpoint, JSONObject body, TrustedPeer peer) throws IOException {
-        Response result = request(endpoint, "/api/reconnect", body, null, 1400);
+    private JSONObject reconnect(String endpoint, JSONObject body, TrustedPeer peer, Route route) throws IOException {
+        Response result = request(endpoint, "/api/reconnect", body, null, 1400, route);
         if (result.code == 401 || result.code == 403) {
             String revocation = result.data == null ? "" : result.data.optString("revocationProof", "");
             if (!revocation.isEmpty()) {
@@ -278,15 +360,17 @@ final class LanClient implements AutoCloseable {
     }
 
     Response status(Link link) throws IOException {
-        return request(link.address, "/api/status", null, link.token, 1800);
+        return request(link.address, "/api/status", null, link.token, 1800, link.route);
     }
 
-    Socket uploadSocket() throws IOException {
+    Socket uploadSocket(Link link) throws IOException {
         Socket socket = new Socket();
         sockets.add(socket);
         try {
             ensureOpen();
-            network.bindSocket(socket);
+            Route selected = link.route;
+            if (selected == null) selected = resolve(link.address).route;
+            selected.network.bindSocket(socket);
             return socket;
         } catch (IOException | RuntimeException error) {
             closeQuietly(socket);
@@ -295,8 +379,17 @@ final class LanClient implements AutoCloseable {
     }
 
     private Response request(String address, String path, JSONObject body, String token, int timeout) throws IOException {
+        return request(address, path, body, token, timeout, null);
+    }
+
+    private Response request(String address, String path, JSONObject body, String token, int timeout, Route route) throws IOException {
         ensureOpen();
-        HttpURLConnection connection = (HttpURLConnection) network.openConnection(new URL(address + path), Proxy.NO_PROXY);
+        Network selected = route == null ? null : route.network;
+        if (selected == null) {
+            try { selected = resolve(address).route.network; }
+            catch (IOException ignored) { selectRoute(); selected = network; }
+        }
+        HttpURLConnection connection = (HttpURLConnection) selected.openConnection(new URL(address + path), Proxy.NO_PROXY);
         calls.add(connection);
         try {
             ensureOpen();
