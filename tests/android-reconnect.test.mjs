@@ -29,8 +29,12 @@ function run(name, args) {
 test('Android reconnection, trust and discovery behaviour on the JVM', {timeout: 30000}, async t => {
   const classes = await mkdtemp(join(tmpdir(), 'lan-audio-jvm-'));
   try {
-    run('javac', ['-J-Dfile.encoding=UTF-8', '-encoding', 'UTF-8', '-d', classes, '-sourcepath', source, join(tests, 'AndroidReconnectTest.java')]);
+    run('javac', ['-J-Dfile.encoding=UTF-8', '-encoding', 'UTF-8', '-d', classes, '-sourcepath', source,
+      ...['AndroidReconnectTest.java', 'PhoneAudioServerTest.java', 'PhoneAudioFixture.java'].map(name => join(tests, name))]);
     assert.match(run('java', ['-cp', classes, 'local.lanaudio.AndroidReconnectTest']), /passed/);
+    await t.test('A phone requires explicit approval, then resumes only its current live capture', () => {
+      assert.match(run('java', ['-cp', classes, 'local.lanaudio.PhoneAudioServerTest']), /passed/);
+    });
     await t.test('Java verifies both proofs, sends a PCM frame and sees the PC revoke it', async () => {
       await verifyRelay(classes);
     });

@@ -1,7 +1,17 @@
-param([switch]$SkipInstall)
+param([switch]$SkipInstall, [switch]$VersionedOutput)
 $ErrorActionPreference = 'Stop'
 $projectRoot = $PSScriptRoot
 $desktopRoot = Join-Path $projectRoot 'desktop'
+$package = Get-Content -Raw -LiteralPath (Join-Path $desktopRoot 'package.json') | ConvertFrom-Json
+$outputRoot = Join-Path $projectRoot 'dist'
+if ($VersionedOutput) {
+    # Accept the project's release and prerelease versions as one safe directory name.
+    $versionPattern = '\A(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?\z'
+    if ($package.version -isnot [string] -or $package.version -cnotmatch $versionPattern) {
+        throw 'Invalid desktop package version for versioned output.'
+    }
+    $outputRoot = Join-Path $outputRoot ('v' + $package.version)
+}
 $nodeCommand = Get-Command node.exe -ErrorAction SilentlyContinue
 if (-not $nodeCommand) { throw 'Node.js 24 is required to build. The finished EXE includes its runtime and does not require Node.js.' }
 $nodePath = $nodeCommand.Source
@@ -55,6 +65,7 @@ $apkSource = Join-Path $projectRoot 'dist\lan-audio-debug.apk'
 if (-not (Test-Path -LiteralPath $apkSource)) { throw 'Build Android first: dist/lan-audio-debug.apk is bundled for phone installation.' }
 New-Item -ItemType Directory -Path (Join-Path $appRoot 'dist') -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $projectRoot 'server.mjs') -Destination (Join-Path $appRoot 'server.mjs') -Force
+Copy-Item -LiteralPath (Join-Path $projectRoot 'phone-stream.mjs') -Destination (Join-Path $appRoot 'phone-stream.mjs') -Force
 Copy-Item -LiteralPath (Join-Path $projectRoot 'web') -Destination $appRoot -Recurse -Force
 Copy-Item -LiteralPath $apkSource -Destination (Join-Path $appRoot 'dist\lan-audio-debug.apk') -Force
 Push-Location -LiteralPath $desktopRoot
@@ -66,14 +77,19 @@ try {
 $exeName = 'lan-audio-windows-x64.exe'
 $builtExe = Join-Path $projectRoot ('dist\windows-build\' + $exeName)
 if (-not (Test-Path -LiteralPath $builtExe)) { throw 'Packaging finished without the expected Windows EXE.' }
-$finalExe = Join-Path $projectRoot ('dist\' + $exeName)
+if ($VersionedOutput) {
+    New-Item -ItemType Directory -Path $outputRoot -Force | Out-Null
+    # Use the exact APK staged for electron-builder, even if Android was rebuilt meanwhile.
+    $apkSource = Join-Path $appRoot 'dist\lan-audio-debug.apk'
+    Copy-Item -LiteralPath $apkSource -Destination (Join-Path $outputRoot 'lan-audio-debug.apk') -Force
+}
+$finalExe = Join-Path $outputRoot $exeName
 Copy-Item -LiteralPath $builtExe -Destination $finalExe -Force
 $sha256 = (Get-FileHash -LiteralPath $finalExe -Algorithm SHA256).Hash.ToLowerInvariant()
 [System.IO.File]::WriteAllText(($finalExe + '.sha256'),($sha256 + '  ' + $exeName + [Environment]::NewLine),[System.Text.UTF8Encoding]::new($false))
-$package = Get-Content -Raw -LiteralPath (Join-Path $desktopRoot 'package.json') | ConvertFrom-Json
 $metadata = [ordered]@{ name='LAN Audio'; version=$package.version; platform='win32'; architecture='x64'; artifact=$exeName; sizeBytes=(Get-Item -LiteralPath $finalExe).Length; sha256=$sha256; electron=$package.devDependencies.electron; electronRuntimeSha256=$actualElectronSha; electronBuilder=$package.devDependencies.'electron-builder'; signed=$false; builtAtUtc=[DateTime]::UtcNow.ToString('o'); bundledApkSha256=(Get-FileHash -LiteralPath $apkSource -Algorithm SHA256).Hash.ToLowerInvariant(); sourceCommit=$env:GITHUB_SHA }
 $json = $metadata | ConvertTo-Json -Depth 4
-[System.IO.File]::WriteAllText((Join-Path $projectRoot 'dist\windows-build-metadata.json'),$json,[System.Text.UTF8Encoding]::new($false))
+[System.IO.File]::WriteAllText((Join-Path $outputRoot 'windows-build-metadata.json'),$json,[System.Text.UTF8Encoding]::new($false))
 Write-Host ('Built standalone portable Windows app: ' + $finalExe) -ForegroundColor Green
 Write-Host ('SHA256: ' + $sha256)
 Write-Host 'This build is unsigned. Windows may show an unknown-publisher warning.'

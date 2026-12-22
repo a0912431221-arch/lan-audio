@@ -33,7 +33,7 @@ else {
     const origin=relay.origin;
     const localUrl=value=>{try{return new URL(value).origin===origin;}catch{return false;}};
     const navigationAllowed=value=>{try{const u=new URL(value);return u.origin===origin&&u.pathname==='/';}catch{return false;}};
-    const permissions=session.fromPartition('lan-audio');
+    const permissions=session.fromPartition('persist:lan-audio',{cache:false});
     permissions.setPermissionRequestHandler((contents,permission,callback,details)=>callback(permission==='clipboard-sanitized-write'&&localUrl(details.requestingUrl||contents.getURL())));
     permissions.setPermissionCheckHandler((contents,permission,requestingOrigin)=>permission==='clipboard-sanitized-write'&&localUrl(requestingOrigin)&&localUrl(contents?.getURL()));
     permissions.setDisplayMediaRequestHandler((_request,callback)=>callback({}));

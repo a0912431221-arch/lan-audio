@@ -126,6 +126,31 @@ final class LanClient implements AutoCloseable {
         return selected.network.getNetworkHandle();
     }
 
+    List<PhoneAddress> phoneAddresses() throws IOException {
+        Set<String> excluded = new HashSet<>();
+        List<PhoneAddress> candidates = new ArrayList<>();
+        List<Route> available;
+        try { available = routes(); }
+        catch (IOException noManagedNetwork) { available = Collections.emptyList(); }
+        for (Route route : available) {
+            if (route.vpn) {
+                excluded.add(route.properties.getInterfaceName());
+                continue;
+            }
+            if (!route.wifi) continue;
+            for (LinkAddress local : route.properties.getLinkAddresses()) {
+                PhoneAddress wifi = PhoneAddress.wifi(local.getAddress(), route.network.getNetworkHandle(),
+                        route.properties.getInterfaceName());
+                if (wifi != null) candidates.add(wifi);
+            }
+        }
+        try { candidates.addAll(PhoneAddress.tethered(excluded)); }
+        catch (SocketException | SecurityException unavailable) {
+            if (candidates.isEmpty()) throw unavailable;
+        }
+        return PhoneAddress.choices(candidates);
+    }
+
     private Resolved resolve(String raw) throws IOException {
         URI uri = LanDiscovery.parse(raw);
         List<Route> candidates = routes();

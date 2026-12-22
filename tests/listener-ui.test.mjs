@@ -4,6 +4,12 @@ import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
 
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
+const localGuide=()=>({pairingCode:'246810',trustedCount:1,discoveryReady:true,lanUrls:[]});
+const page=await readFile(new URL('../web/index.html',import.meta.url),'utf8');
+const resumeKey='ba'.repeat(32);
+function phoneAudio(response,key=resumeKey,format='s16le; rate=48000; channels=1'){
+ return {...response,headers:new Headers({'X-Lan-Resume':key,'X-Audio-Format':format})};
+}
 const json=(data,status=200)=>({ok:status>=200&&status<300,status,json:async()=>data});
 const waitForAbort=signal=>new Promise((resolve,reject)=>{
  const abort=()=>reject(Object.assign(new Error('stopped'),{name:'AbortError'}));
@@ -38,7 +44,7 @@ function clock(){
  }
  return {advance,api:{setInterval:(fn,delay)=>add(fn,delay,true),clearInterval:clear,setTimeout:add,clearTimeout:clear}};
 }
-async function setup(fragments,{connectionInfo=null,codeValue='123456',autoPair=true,onRequest=()=>{}}={}){
+async function setup(fragments,{connectionInfo=null,codeValue='123456',autoPair=true,onRequest=()=>{},storage=new Map()}={}){
  const elements=new Map(),events=new Map(),contexts=[],packets=[],configs=[],requests=[],resets=[];
  const {advance,api}=clock();
  const makeElement=()=>({
@@ -51,7 +57,8 @@ async function setup(fragments,{connectionInfo=null,codeValue='123456',autoPair=
   if(!elements.has(id)){
    const node=makeElement();
    node.value=id==='volume'?'80':id==='buffer'?'40':id==='code'?codeValue:'';
-   node.disabled=id==='listen'||id==='stop';node.hidden=id==='connection-guide';
+   const tag=page.match(new RegExp('<[^>]*id="'+id+'"[^>]*>'))?.[0]||'';
+   node.disabled=tag.includes(' disabled');node.hidden=tag.includes(' hidden');
    elements.set(id,node);
   }
   return elements.get(id);
@@ -60,7 +67,7 @@ async function setup(fragments,{connectionInfo=null,codeValue='123456',autoPair=
   constructor(){contexts.push(this);this.state='running';this.audioWorklet={addModule:async()=>{}};this.destination={};}
   async resume(){}
   async close(){this.state='closed';}
-  createGain(){return {gain:{value:0},connect(){return this;}};}
+  createGain(){this.gain={value:0};return {gain:this.gain,connect(){return this;}};}
  }
  class AudioWorkletNode {
   constructor(){this.port={postMessage:buffer=>{
@@ -83,12 +90,170 @@ async function setup(fragments,{connectionInfo=null,codeValue='123456',autoPair=
   if(path==='/api/status')return json({streaming:false,bytes:0,activeStreamId:null});
   throw Error(path);
  }
- const realm={document:{getElementById:element,createElement:makeElement},AudioContext,AudioWorkletNode,
+ const localStorage={getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value)};
+ const realm={document:{getElementById:element,createElement:makeElement},AudioContext,AudioWorkletNode,localStorage,
   AbortController,Uint8Array,...api,window:{addEventListener:(event,callback)=>events.set(event,callback)},fetch};
  vm.runInNewContext(await readFile(new URL('../web/app.js',import.meta.url),'utf8'),realm);
  await tick();if(autoPair)await element('pair').onclick();
  return {element,contexts,packets,configs,requests,resets,advance,hide:()=>events.get('pagehide')()};
 }
+test('only the local operator can enter a phone address and no connection starts on page load',async()=>{
+ assert.match(page,/<[^>]+id="phone-connection"[^>]+hidden/);
+ assert.match(page,/<input[^>]+id="phone-address"/);
+ assert.match(page,/<button[^>]+id="connect-phone"[^>]*>连接手机<\/button>/);
+ const local=await setup(undefined,{autoPair:false,connectionInfo:localGuide()});
+ assert.equal(local.element('phone-connection').hidden,false);
+ assert.equal(local.element('connect-phone').disabled,false);
+ assert.deepEqual(local.requests,['/api/connection-info']);
+ const remote=await setup(undefined,{autoPair:false});
+ assert.equal(remote.element('phone-connection').hidden,true);
+ assert.equal(remote.element('connect-phone').disabled,true);
+ assert.deepEqual(remote.requests,['/api/connection-info']);
+});
+test('a single click waits for phone approval then feeds live PCM to the existing player and saves only the IP',async()=>{
+ let allow,request;
+ const storage=new Map();
+ const {element,requests,contexts,configs,packets,advance}=await setup(undefined,{
+  autoPair:false,connectionInfo:localGuide(),storage,onRequest(path,options){
+   if(path==='/api/phone-stream'){
+    request=options;
+    return new Promise(resolve=>{allow=()=>resolve(phoneAudio({ok:true,status:200,body:{getReader(){
+     const fragments=[new Uint8Array([255]),new Uint8Array([127,0,128]),new Uint8Array(1020)];
+     return {read:()=>fragments.length?{done:false,value:fragments.shift()}:waitForAbort(options.signal)};
+    }}}));});
+   }
+  }
+ });
+ element('phone-address').value=' http://192.168.1.42:8790/ ';
+ element('buffer').value='100';
+ const playing=element('connect-phone').onclick();await tick();
+ assert.equal(request.method,'POST');
+ assert.equal(request.headers['Content-Type'],'application/json');
+ assert.deepEqual(JSON.parse(request.body),{address:'192.168.1.42'});
+ assert.equal(element('stop').disabled,false);
+ assert.match(element('status').textContent,/等待手机允许/);
+ assert.equal(storage.size,0);await advance(45000);assert.equal(request.signal.aborted,false);
+ allow();await tick();
+ assert.deepEqual(Array.from(packets[0]),[32767,-32768]);
+ assert.equal(element('state').textContent,'正在传音');assert.equal(element('traffic').textContent,'1 KB');
+ assert.deepEqual(requests,['/api/connection-info','/api/phone-stream']);
+ assert.equal(contexts[0].gain.value,.8);element('volume').value='23';element('volume').oninput();
+ assert.equal(contexts[0].gain.value,.23);element('buffer').value='200';element('buffer').onchange();
+ assert.deepEqual(configs.map(item=>item.bufferMs),[100,200]);
+ element('stop').onclick();await playing;
+ assert.equal(request.signal.aborted,true);assert.equal(contexts[0].state,'closed');
+ assert.deepEqual([...storage.values()],['192.168.1.42']);
+ const reload=await setup(undefined,{autoPair:false,connectionInfo:localGuide(),storage});
+ assert.equal(reload.element('phone-address').value,'192.168.1.42');
+ assert.deepEqual(reload.requests,['/api/connection-info']);
+});
+test('initial network errors and approval timeouts need a manual retry and never replay a first request',async()=>{
+ const attempts=[];
+ const {element,contexts,advance}=await setup(undefined,{connectionInfo:localGuide(),autoPair:false,onRequest(path,options){
+  if(path!=='/api/phone-stream')return;
+  attempts.push(JSON.parse(options.body));
+  if(attempts.length===1)return json({error:'无法连接手机',retryable:true},502);
+  if(attempts.length===2)return waitForAbort(options.signal);
+  return json({error:'手机已拒绝连接。',retryable:false},403);
+ }});
+ element('phone-address').value='192.168.1.42';
+ await element('connect-phone').onclick();
+ assert.match(element('phone-note').textContent,/无法连接手机/);
+ assert.match(element('phone-note').textContent,/网段.*VPN/);
+ assert.match(element('connect-phone').textContent,/重试/);
+ await advance(60000);assert.equal(attempts.length,1);
+ const waiting=element('connect-phone').onclick();await tick();await advance(55000);await waiting;
+ assert.match(element('phone-note').textContent,/超时/);
+ await advance(60000);assert.equal(attempts.length,2);
+ await element('connect-phone').onclick();await advance(60000);
+ assert.match(element('phone-note').textContent,/拒绝/);
+ assert.equal(element('stop').disabled,true);assert.equal(element('connect-phone').disabled,false);
+ assert.ok(contexts.every(context=>context.state==='closed'));
+ assert.deepEqual(attempts,Array(3).fill({address:'192.168.1.42'}));
+});
+test('only the authorized phone stream resumes after outage, drops its old backlog and stops on revoked access',async()=>{
+ const attempts=[],address='192.168.1.42';
+ const {element,contexts,packets,resets,advance}=await setup(undefined,{connectionInfo:localGuide(),autoPair:false,onRequest(path,options){
+  if(path!=='/api/phone-stream')return;
+  attempts.push(JSON.parse(options.body));
+  if(attempts.length===1)return phoneAudio(stream([new Uint8Array([1,0,255])]));
+  if(attempts.length===2)return json({error:'手机暂时离线。',retryable:true},502);
+  if(attempts.length===3)throw new Error('connection reset');
+  if(attempts.length===4)return phoneAudio(stream([new Uint8Array([2,0])]));
+  return json({error:'本次共享授权已失效。',retryable:false},403);
+ }});
+ element('phone-address').value=address;
+ await element('connect-phone').onclick();
+ assert.match(element('status').textContent,/重连/);assert.equal(element('state').textContent,'已断开');
+ assert.match(element('phone-note').textContent,/重连/);assert.deepEqual(resets,[1]);
+ await advance(499);assert.equal(attempts.length,1);
+ await advance(3001);assert.deepEqual(resets,[1,2]);
+ assert.deepEqual(packets.flatMap(packet=>Array.from(packet)),[1,2]);
+ assert.equal(contexts.length,1);assert.equal(contexts[0].state,'running');
+ await advance(60000);
+ assert.deepEqual(attempts,[{address},...Array(4).fill({address,resumeKey})]);
+ assert.match(element('phone-note').textContent,/失效/);
+ assert.equal(contexts[0].state,'closed');assert.equal(element('stop').disabled,true);
+});
+test('invalid stream headers cannot trigger playback, cache an address or authorize retries',async()=>{
+ for(const [key,format] of [[''],['g'.repeat(64)],[resumeKey,'s16le; rate=44100; channels=1']]){
+  const storage=new Map();
+  const {element,packets,requests,contexts,advance}=await setup(undefined,{storage,connectionInfo:localGuide(),autoPair:false,
+   onRequest:path=>path==='/api/phone-stream'?phoneAudio(stream([new Uint8Array([3,0])]),key,format):undefined});
+  element('phone-address').value='192.168.1.42';
+  await element('connect-phone').onclick();await advance(30000);
+  assert.deepEqual(packets,[]);assert.equal(storage.size,0);
+  assert.equal(requests.filter(path=>path==='/api/phone-stream').length,1);
+  assert.equal(contexts[0].state,'closed');assert.match(element('phone-note').textContent,/格式|授权/);
+ }
+});
+test('a pending phone request excludes other playback and is cancelled by stop or pagehide despite late results',async()=>{
+ for(const leave of [false,true]){
+  let resolveApproval,signal,finishGuide,finishPoll;
+  const connectionInfo=localGuide();let guides=0;
+  const {element,contexts,requests,advance,hide}=await setup(undefined,{connectionInfo,onRequest(path,options){
+   if(path==='/api/connection-info'&&++guides===2)return new Promise(resolve=>{finishGuide=resolve;});
+   if(path==='/api/status')return new Promise(resolve=>{finishPoll=resolve;});
+   if(path==='/api/phone-stream'){
+    signal=options.signal;return new Promise(resolve=>{resolveApproval=resolve;});
+   }
+  }});
+  await advance(1500);
+  element('phone-address').value='192.168.1.42';
+  const playing=element('connect-phone').onclick();await tick();
+  for(const name of ['pair','listen','connect-phone','forget-devices']){
+   assert.equal(element(name).disabled,true);await element(name).onclick();
+  }
+  finishGuide(json({...connectionInfo,trustedCount:0}));finishPoll(json({},401));await tick();
+  assert.match(element('status').textContent,/等待手机允许/);
+  if(leave)hide();else element('stop').onclick();
+  assert.equal(signal.aborted,true);assert.equal(contexts[0].state,'closed');
+  resolveApproval(phoneAudio(stream([new Uint8Array([2,0])])));await playing;await advance(30000);
+  assert.equal(requests.filter(path=>path==='/api/phone-stream').length,1);
+  assert.equal(requests.filter(path=>path==='/api/pair').length,1);
+  assert.ok(!requests.includes('/api/listen'));assert.equal(element('stop').disabled,true);
+  if(!leave){
+   const resumed=element('listen').onclick();await tick();await advance(1500);
+   assert.equal(requests.filter(path=>path==='/api/status').length,2);
+   element('stop').onclick();await resumed;
+  }
+ }
+});
+test('stopping a queued reconnect drops the key and requires a fresh click and approval for the same phone',async()=>{
+ const attempts=[];
+ const {element,contexts,advance}=await setup(undefined,{connectionInfo:localGuide(),autoPair:false,onRequest(path,options){
+  if(path!=='/api/phone-stream')return;
+  attempts.push(JSON.parse(options.body));return phoneAudio(stream([]));
+ }});
+ element('phone-address').value='192.168.1.42';
+ await element('connect-phone').onclick();element('stop').onclick();await advance(30000);
+ assert.equal(attempts.length,1);
+ assert.match(element('status').textContent,/已断开/);
+ element('phone-address').onkeydown({key:'Enter'});await tick();
+ assert.deepEqual(attempts,[{address:'192.168.1.42'},{address:'192.168.1.42'}]);
+ element('stop').onclick();await advance(30000);assert.equal(attempts.length,2);
+ assert.ok(contexts.every(context=>context.state==='closed'));
+});
 test('listener disables start immediately and a cancelled old attempt cannot stop a new attempt',async()=>{
  const {element,contexts}=await setup();const first=element('listen').onclick();assert.equal(element('listen').disabled,true);
  await tick();element('stop').onclick();const second=element('listen').onclick();await tick();

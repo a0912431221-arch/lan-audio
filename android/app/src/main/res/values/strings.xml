@@ -1,4 +1,10 @@
 <resources>
     <string name="app_name">局域听</string>
-    <string name="connect_intro">让手机和电脑接入同一 Wi-Fi。首次连接时，在电脑点“允许并监听”。两端都支持时，手机会记住这台电脑。</string>
+    <string name="connect_intro">让手机和电脑接入同一 Wi-Fi，或让电脑连上手机热点。选择声音来源后，点“等电脑连接”。</string>
+    <string name="phone_address">%1$s 地址 · 电脑只需输入下方 IP</string>
+    <string name="choose_address">选择手机连接地址</string>
+    <string name="switch_disconnects">切换地址会断开当前电脑</string>
+    <string name="address_option">%1$s　%2$s</string>
+    <string name="approve_playback">允许电脑 %1$s 监听手机内部声音？</string>
+    <string name="approve_microphone">允许电脑 %1$s 监听手机麦克风？</string>
 </resources>

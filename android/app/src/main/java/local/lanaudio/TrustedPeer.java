@@ -67,6 +67,14 @@ final class TrustedPeer {
     }
 
     private byte[] sign(String message) throws IOException {
+        return sign(secret, message);
+    }
+
+    static String proof(String secret, String message) throws IOException {
+        return hex(sign(secret, message));
+    }
+
+    private static byte[] sign(String secret, String message) throws IOException {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(decode(secret), "HmacSHA256"));

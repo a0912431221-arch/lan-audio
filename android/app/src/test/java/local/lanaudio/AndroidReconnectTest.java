@@ -127,10 +127,17 @@ public final class AndroidReconnectTest {
         LatestPcm frames = new LatestPcm();
         byte[] output = new byte[960];
         frames.offer(new byte[]{2, 3}, 2);
+        frames.offer(new byte[]{3, 4}, 2);
         frames.discard();
+        check(frames.poll(output) == 0, "reconnect drops all offline PCM");
         frames.offer(new byte[]{4, 5}, 2);
         frames.offer(new byte[]{6, 7}, 2);
-        check(frames.take(output) == 2 && output[0] == 6, "reconnect must only send fresh audio");
+        check(frames.take(output) == 2 && output[0] == 4, "20 ms capture burst lost its first 10 ms");
+        check(frames.take(output) == 2 && output[0] == 6, "20 ms capture burst lost its second 10 ms");
+        for (byte i = 0; i < 10; i++) frames.offer(new byte[]{i, 0}, 2);
+        for (byte i = 6; i < 10; i++)
+            check(frames.poll(output) == 2 && output[0] == i, "slow sender must retain only the latest four frames in order");
+        check(frames.poll(output) == 0, "capture backlog exceeded 40 ms");
         reject(() -> frames.offer(output, -6), "recording errors must reach the capture owner");
         reject(() -> frames.offer(output, 3), "reject half PCM samples");
         var propagated = new java.util.concurrent.atomic.AtomicBoolean();

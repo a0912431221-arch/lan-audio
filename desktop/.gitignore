@@ -1,5 +1,6 @@
 node_modules/
 .tools/
 app/server.mjs
+app/phone-stream.mjs
 app/web/
 app/dist/

@@ -8,15 +8,35 @@ import android.media.projection.*;
 import android.os.*;
 import java.io.*;
 import java.net.*;
+import java.util.Collections;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 public class AudioService extends Service {
     public static final String STATUS_ACTION = "local.lanaudio.STATUS";
     public static final String STOP_ACTION = "local.lanaudio.STOP";
+    static final String WAIT_FOR_PC = "waitForPc";
     private static volatile boolean active;
-    private static volatile String message = "打开电脑端，再点“自动寻找电脑”。也可填写地址和配对码手动连接。";
+    private static volatile String message = "授权后会显示手机地址。只有你允许的电脑才能收到声音。";
+    private static volatile Share share;
+
+    static final class Share {
+        final boolean internal;
+        final String network;
+        final PhoneAudioServer.State state;
+        final List<PhoneAddress> addresses;
+        final Consumer<PhoneAddress> select;
+        Share(boolean internal, String network, PhoneAudioServer.State state,
+              List<PhoneAddress> addresses, Consumer<PhoneAddress> select) {
+            this.internal = internal; this.network = network; this.state = state;
+            this.addresses = addresses; this.select = select;
+        }
+    }
+
+    static Share currentShare() { return share; }
     private final Handler main = new Handler(Looper.getMainLooper());
     private volatile CaptureSession session;
     public static boolean isActive() { return active; }
@@ -26,6 +46,17 @@ public class AudioService extends Service {
         sendBroadcast(new Intent(STATUS_ACTION).setPackage(getPackageName()));
     }
     @Override public IBinder onBind(Intent intent) { return null; }
+
+    private Notification notification(boolean internal, String detail) {
+        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent stop = PendingIntent.getService(this, 0, new Intent(this, AudioService.class).setAction(STOP_ACTION), PendingIntent.FLAG_IMMUTABLE);
+        return new Notification.Builder(this, "stream")
+                .setContentTitle(internal ? "局域听 · 正在采集内部声音" : "局域听 · 正在采集麦克风")
+                .setContentText(detail).setOnlyAlertOnce(true)
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now).setContentIntent(open).setOngoing(true)
+                .addAction(new Notification.Action.Builder(null, "停止", stop).build()).build();
+    }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null) { stopSelf(startId); return START_NOT_STICKY; }
@@ -42,17 +73,10 @@ public class AudioService extends Service {
         try {
             NotificationManager notifications = getSystemService(NotificationManager.class);
             notifications.createNotificationChannel(new NotificationChannel("stream", "实时音频传输", NotificationManager.IMPORTANCE_LOW));
-            PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
-            PendingIntent stop = PendingIntent.getService(this, 0, new Intent(this, AudioService.class).setAction(STOP_ACTION), PendingIntent.FLAG_IMMUTABLE);
-            Notification notification = new Notification.Builder(this, "stream")
-                    .setContentTitle("局域听 · 音频采集中")
-                    .setContentText("点击打开控制台，或点停止结束采集")
-                    .setSmallIcon(android.R.drawable.ic_btn_speak_now).setContentIntent(open).setOngoing(true)
-                    .addAction(new Notification.Action.Builder(null, "停止", stop).build()).build();
             int type = internal ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
                     : (Build.VERSION.SDK_INT >= 30 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE : 0);
-            startForeground(1, notification, type);
-            report("正在连接电脑并启动采集…");
+            startForeground(1, notification(internal, "点击打开控制台，或点停止结束采集"), type);
+            report(created.waiting ? "正在启动采集，获取手机地址…" : "正在连接电脑并启动采集…");
             new Thread(created, "audio-capture").start();
         } catch (Exception error) {
             session = null; active = false; report("无法启动采集，请检查系统录音或投影授权。"); stopSelf(startId);
@@ -62,7 +86,7 @@ public class AudioService extends Service {
 
     private final class CaptureSession implements Runnable {
         private final Intent intent;
-        private final boolean internal;
+        private final boolean internal, waiting;
         private final String streamId = UUID.randomUUID().toString();
         private final AtomicBoolean canceled = new AtomicBoolean();
         private volatile int startId;
@@ -70,6 +94,14 @@ public class AudioService extends Service {
         private final LatestPcm frames = new LatestPcm();
         private volatile Thread sender, captureThread;
         private volatile LanClient activeClient;
+        private volatile PhoneAudioServer phone;
+        private volatile PhoneAddress target;
+        private final Object addressLock = new Object();
+        private volatile String networkIssue, preferredInterface;
+        private volatile List<PhoneAddress> addresses = Collections.emptyList();
+        private List<PhoneAddress> shownAddresses;
+        private PhoneAudioServer.State shownState;
+        private String shownIssue;
         private volatile AudioRecord recorder;
         private volatile MediaProjection projection;
         private PowerManager.WakeLock wake;
@@ -81,6 +113,7 @@ public class AudioService extends Service {
 
         CaptureSession(Intent intent, int startId, boolean internal) {
             this.intent = intent; this.startId = startId; this.internal = internal;
+            waiting = intent.getBooleanExtra(WAIT_FOR_PC, false);
         }
 
         void cancel(String reason) {
@@ -93,6 +126,8 @@ public class AudioService extends Service {
             Thread capture = captureThread;
             if (capture != null && capture != Thread.currentThread()) capture.interrupt();
             monitor.shutdownNow();
+            PhoneAudioServer server = phone;
+            if (server != null) server.close();
             LanClient client = activeClient;
             if (client != null) client.close();
             // Stop a blocking AudioRecord.read even during discovery, backoff or a blocked TCP write.
@@ -110,8 +145,7 @@ public class AudioService extends Service {
                 TrustedPeer peer = deviceId == null ? null : saved.peer();
                 if (deviceId != null && (peer == null || !deviceId.equals(peer.id)))
                     throw new IOException("配对已取消，请重新配对");
-                if (endpoint == null || token == null) throw new IOException("配对信息缺失，请重新配对");
-                LanClient.Link initial = new LanClient.Link(endpoint, token, peer, intent.getLongExtra("wifi", 0));
+                if (!waiting && (endpoint == null || token == null)) throw new IOException("配对信息缺失，请重新配对");
                 if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED)
                     throw new IOException("录音权限已撤回，请重新授权");
                 wake = ((PowerManager) getSystemService(POWER_SERVICE)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LanAudio:stream");
@@ -145,8 +179,17 @@ public class AudioService extends Service {
                 if (recorder.getState() != AudioRecord.STATE_INITIALIZED) throw new IOException("音频采集初始化失败");
                 recorder.startRecording();
                 if (recorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) throw new IOException("系统未能启动录音");
-                sender = new Thread(() -> send(initial), "audio-upload");
-                sender.start();
+                if (waiting) {
+                    synchronized (this) {
+                        if (canceled.get()) return;
+                        phone = new PhoneAudioServer(() -> main.post(this::publishShare), SystemClock::elapsedRealtime);
+                    }
+                    monitor.scheduleWithFixedDelay(this::refreshAddress, 0, 1500, TimeUnit.MILLISECONDS);
+                } else {
+                    LanClient.Link initial = new LanClient.Link(endpoint, token, peer, intent.getLongExtra("wifi", 0));
+                    sender = new Thread(() -> send(initial), "audio-upload");
+                    sender.start();
+                }
                 byte[] buffer = new byte[LatestPcm.FRAME_BYTES];
                 long lastRead = SystemClock.elapsedRealtime();
                 while (!canceled.get()) {
@@ -160,7 +203,8 @@ public class AudioService extends Service {
                         continue;
                     }
                     lastRead = SystemClock.elapsedRealtime();
-                    frames.offer(buffer, count);
+                    if (waiting) phone.offer(buffer, count);
+                    else frames.offer(buffer, count);
                 }
             } catch (IOException error) { cancel("传音中断，" + error.getMessage()); }
             catch (SecurityException revoked) { cancel("录音或投影授权已撤回，请重新授权。"); }
@@ -176,7 +220,7 @@ public class AudioService extends Service {
                 synchronized (this) { if (wake != null && wake.isHeld()) wake.release(); }
                 main.post(() -> {
                     if (session != this) return;
-                    session = null; active = false;
+                    session = null; active = false; share = null;
                     report(failure == null ? "已停止传音。" : failure);
                     stopForeground(STOP_FOREGROUND_REMOVE); stopSelfResult(startId);
                 });
@@ -185,6 +229,87 @@ public class AudioService extends Service {
 
         private synchronized void progress(String text) {
             if (!canceled.get()) report(text);
+        }
+
+        /** Keep the capture and approval alive across Wi-Fi loss, never the old listener or PCM. */
+        private void refreshAddress() {
+            synchronized (addressLock) { updateAddress(); }
+        }
+
+        private void selectAddress(PhoneAddress choice) {
+            if (canceled.get() || !addresses.contains(choice)) return;
+            preferredInterface = choice.interfaceName;
+            try { monitor.execute(this::refreshAddress); }
+            catch (RejectedExecutionException stopped) { /* The user ended capture as the picker closed. */ }
+        }
+
+        private void updateAddress() {
+            if (canceled.get()) return;
+            if (phone.isClosed()) {
+                cancel("手机端连接服务已停止，请重新开启共享。"); return;
+            }
+            if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                cancel("录音权限已撤回，请重新授权。"); return;
+            }
+            try (LanClient routes = new LanClient(AudioService.this)) {
+                addresses = routes.phoneAddresses();
+                PhoneAddress next = PhoneAddress.selected(addresses, preferredInterface);
+                if (canceled.get()) return;
+                if (next == null) {
+                    networkIssue = "未找到手机地址。请接入 Wi-Fi 或开启手机热点，连接后会自动更新。";
+                    target = null;
+                    if (phone.state().address != null) phone.unbind();
+                } else if (!next.equals(target) || phone.state().address == null) {
+                    target = next;
+                    networkIssue = null;
+                    phone.listen(next.ip, PhoneAudioServer.PORT);
+                }
+                if (phone.state().connected != null) renewWake();
+            } catch (IOException | RuntimeException unavailable) {
+                if (canceled.get()) return;
+                networkIssue = "手机地址暂时不可用，正在重试。请检查局域网权限和 Wi-Fi。";
+                target = null;
+                phone.unbind();
+            }
+            main.post(this::publishShare);
+        }
+
+        private void publishShare() {
+            if (session != this || canceled.get()) return;
+            PhoneAudioServer.State state = phone.state();
+            String issue = networkIssue;
+            List<PhoneAddress> available = addresses;
+            if (shownState == state && java.util.Objects.equals(issue, shownIssue) && available.equals(shownAddresses)) return;
+            shownState = state; shownIssue = issue; shownAddresses = available;
+            PhoneAddress bound = target;
+            share = new Share(internal, bound == null ? "局域网" : bound.label, state, available, this::selectAddress);
+            String source = internal ? "内部声音" : "麦克风";
+            String detail;
+            if (state.request != null) {
+                detail = "电脑 " + state.request.computer + " 请求监听，点此允许或拒绝";
+                report("请核对电脑地址，在 45 秒内选择允许或拒绝。");
+            } else if (state.connected != null) {
+                detail = "正在向 " + state.connected + " 传音";
+                report(detail + " · " + source);
+            } else if (state.address != null) {
+                detail = "等待电脑连接 · " + state.address;
+                report("正在采集" + source + "，等电脑连接。请在电脑输入上方地址，再回到这里允许。");
+            } else {
+                detail = "正在采集" + source + "，等待可用网络";
+                report(issue == null ? "正在更新手机地址…" : issue);
+            }
+            if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                getSystemService(NotificationManager.class).notify(1, notification(internal, detail));
+            }
+        }
+
+        private synchronized void renewWake() {
+            long now = SystemClock.elapsedRealtime();
+            if (!canceled.get() && now - lastWakeRenewed >= 60000) {
+                wake.acquire(WAKE_TIMEOUT_MS);
+                lastWakeRenewed = now;
+            }
         }
 
         private void send(LanClient.Link initial) {
@@ -301,11 +426,7 @@ public class AudioService extends Service {
                     boolean own = streaming && streamId.equals(response.data.optString("activeStreamId"));
                     apply(health.status(SystemClock.elapsedRealtime(), response.code, streaming, own));
                     if (own) synchronized (CaptureSession.this) {
-                        long now = SystemClock.elapsedRealtime();
-                        if (currentAttempt == this && !canceled.get() && now - lastWakeRenewed >= 60000) {
-                            wake.acquire(WAKE_TIMEOUT_MS);
-                            lastWakeRenewed = now;
-                        }
+                        if (currentAttempt == this) renewWake();
                     }
                 } catch (IOException | RuntimeException error) {
                     apply(health.status(SystemClock.elapsedRealtime(), 0, false, false));

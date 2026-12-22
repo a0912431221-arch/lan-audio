@@ -7,6 +7,7 @@ import {execFile} from 'node:child_process';
 import {homedir,networkInterfaces} from 'node:os';
 import {pathToFileURL} from 'node:url';
 import {resolve} from 'node:path';
+import {createPhonePull} from './phone-stream.mjs';
 
 const randomHex=size=>randomBytes(size).toString('hex');
 const equal=(a,b)=>typeof a==='string'&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
@@ -15,17 +16,17 @@ const peerOf=req=>req.socket.remoteAddress?.replace(/^::ffff:/i,'');
 const isNonce=value=>typeof value==='string'&&/^[a-f0-9]{32}$/.test(value);
 const sameSender=(a,b)=>a===b||Boolean(a.deviceId&&a.deviceId===b.deviceId);
 
-async function readPayload(req,res){
+async function readPayload(req,res,reject){
  let body='';
  try{
   for await(const chunk of req){
    body+=chunk;
-   if(body.length>1024){json(res,413,{});return;}
+   if(body.length>1024){if(reject)reject(413,'请求过长');else json(res,413,{});return;}
   }
   const value=JSON.parse(body);
   if(value&&typeof value==='object'&&!Array.isArray(value))return value;
  }catch{if(req.destroyed&&!req.complete)return;}
- json(res,400,{error:'无效请求'});
+ if(reject)reject(400,'请发送有效的 JSON 对象');else json(res,400,{error:'无效请求'});
 }
 
 // The standalone Windows CLI uses the current user's DPAPI. Only a fixed
@@ -148,12 +149,21 @@ function createTrustRegistry(now,store){
  };
 }
 
-function ipv4Addresses(includeLoopback=false){
+function ipv4Addresses(includeLoopback=false,interfaces=networkInterfaces){
  try{
-  const addresses=Object.values(networkInterfaces()).flat()
-   .filter(item=>item?.family==='IPv4'&&(includeLoopback||!item.internal)).map(item=>item.address);
+  const priorities=new Map();
   const rank=ip=>ip.startsWith('192.168.')?0:/^(10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip)?1:/^(198\.1[89]\.|169\.254\.)/.test(ip)?3:2;
-  return [...new Set(addresses)].sort((a,b)=>rank(a)-rank(b)||a.localeCompare(b));
+  for(const [name,entries] of Object.entries(interfaces())){
+   // Prefer physical adapters in the guide, but keep virtual networks available
+   // for discovery and reject their own addresses as phone destinations too.
+   const virtual=/^(?:u?tun|tap|wg)\d*\b|vEthernet|VirtualBox|VMware|Hyper-V|VPN|Tailscale|ZeroTier|Docker|WSL/i.test(name);
+   for(const item of entries??[]){
+    if(item?.family!=='IPv4'||(!includeLoopback&&item.internal))continue;
+    const ip=item.address,priority=rank(ip)+(virtual?4:0);
+    priorities.set(ip,Math.min(priority,priorities.get(ip)??Infinity));
+   }
+  }
+  return [...priorities.keys()].sort((a,b)=>priorities.get(a)-priorities.get(b)||a.localeCompare(b));
  }catch{return [];}
 }
 
@@ -208,7 +218,8 @@ function attachDiscovery(server,port,registerRequest){
  return ()=>ready;
 }
 
-export function createRelay({code=String(randomInt(100000,1000000)),discovery=false,discoveryPort=discovery?8789:null,now=Date.now,deviceStore}={}) {
+export function createRelay({code=String(randomInt(100000,1000000)),discovery=false,discoveryPort=discovery?8789:null,
+ now=Date.now,deviceStore,dialPhone,interfaces=networkInterfaces,phoneTimeouts}={}) {
   const sessions=new Map(),latestByDevice=new Map();
  const trust=createTrustRegistry(now,deviceStore);
  const issue=session=>{
@@ -220,6 +231,8 @@ export function createRelay({code=String(randomInt(100000,1000000)),discovery=fa
  const maxListenerBacklogBytes=48000;
  const maxPairRequests=64;
  const listeners=new Set(); let source=null,activeStreamId=null,bytes=0,started=0;
+ const phonePull=createPhonePull({dialPhone,localAddresses:()=>ipv4Addresses(true,interfaces),
+  timeouts:phoneTimeouts,maxBacklog:maxListenerBacklogBytes});
  const attempts=new Map(),pendingPairRequests=new Map();
  const requestIdPattern=/^[A-Za-z0-9_-]{16,64}$/;
  const isLocalOperator=(req)=>{
@@ -243,6 +256,16 @@ export function createRelay({code=String(randomInt(100000,1000000)),discovery=fa
  const server=http.createServer(async(req,res)=>{
   const url=new URL(req.url,'http://localhost');
   res.setHeader('X-Content-Type-Options','nosniff');
+  if(url.pathname==='/api/phone-stream'){
+   const reject=(status,error,retryable=false)=>json(res,status,{error,retryable});
+   res.setHeader('Cross-Origin-Resource-Policy','same-origin');
+   if(!isLocalOperator(req)||req.headers.origin!==`http://${req.headers.host}`)return reject(403,'请从电脑本机的监听页连接手机');
+   if(req.method!=='POST')return reject(405,'请使用 POST 连接手机');
+   if(!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers['content-type']||''))return reject(415,'请使用 JSON 请求');
+   const payload=await readPayload(req,res,reject);if(!payload||res.destroyed)return;
+   if(source)return reject(409,'已有手机正在传音，请先停止原音源');
+   return phonePull.start(payload,res,reject);
+  }
   // Browsers must use this origin; no cross-origin API access.
   if(req.headers.origin && req.headers.origin!==`http://${req.headers.host}`) return json(res,403,{error:'Origin rejected'});
   if(req.method==='GET'&&url.pathname==='/api/connection-info'){
@@ -251,7 +274,7 @@ export function createRelay({code=String(randomInt(100000,1000000)),discovery=fa
    const port=server.address()?.port;
    if(!isLocalOperator(req))return json(res,403,{error:'连接信息仅供电脑本机查看'});
    prunePairRequests();
-   const addresses=ipv4Addresses();
+   const addresses=ipv4Addresses(false,interfaces);
    res.setHeader('Cross-Origin-Resource-Policy','same-origin');
    const pendingRequests=[...pendingPairRequests].filter(([,item])=>item.state==='pending')
     .map(([requestId,item])=>({requestId,address:item.address,createdAt:item.createdAt}));
@@ -339,7 +362,8 @@ export function createRelay({code=String(randomInt(100000,1000000)),discovery=fa
    if(req.method==='POST'&&url.pathname==='/api/audio'){
     const streamId=req.headers['x-stream-id'];
     if(streamId!==undefined&&(typeof streamId!=='string'||!/^[-A-Za-z0-9_]{1,64}$/.test(streamId)))return json(res,400,{error:'无效传输标识'});
-     if(source&&(!streamId||streamId!==activeStreamId||!sameSender(session,source.session)))return json(res,409,{error:'已有手机正在传音'});
+    if(source&&(!streamId||streamId!==activeStreamId||!sameSender(session,source.session)))return json(res,409,{error:'已有手机正在传音'});
+    if(!phonePull.allowUpload())return json(res,409,{error:'电脑正在主动监听手机，请先停止监听'});
     const previous=source;
     source={req,session};activeStreamId=streamId??null;bytes=0;started=Date.now();req.setTimeout(15000,()=>req.destroy());
     previous?.req.destroy();

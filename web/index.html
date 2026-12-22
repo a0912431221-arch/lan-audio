@@ -12,9 +12,9 @@
   <section class="hero">
     <p class="eyebrow">让声音，跨过设备。</p>
     <h1>手机的声音，<br>在电脑里听见。</h1>
-    <p>手机和电脑接入同一个局域网，<br>首次使用时，在手机上点“自动寻找电脑”。</p>
+    <p>手机和电脑接入同一局域网。<br>只传声音，电脑不会收到手机画面。</p>
     <aside id="connection-guide" class="connection-guide" hidden aria-label="手机连接信息">
-      <div class="guide-heading"><h2>手机连接</h2><span id="discovery-status" role="status"></span></div>
+      <div class="guide-heading"><h2>从手机发起连接</h2><span id="discovery-status" role="status"></span></div>
       <div id="trusted-devices" hidden>
         <span id="trusted-count"></span>
         <button id="forget-devices" type="button" class="secondary" hidden>忘记全部手机</button>
@@ -35,6 +35,14 @@
   </section>
   <section class="panel">
     <div class="title"><h2>电脑监听台</h2><span id="status">等待配对</span></div>
+    <div id="phone-connection" hidden>
+      <label for="phone-address">手机 Wi-Fi IP 地址</label>
+      <div class="row">
+        <input id="phone-address" type="text" placeholder="192.168.1.42" maxlength="32" autocomplete="off" spellcheck="false" aria-describedby="phone-note" disabled>
+        <button type="button" id="connect-phone" disabled>连接手机</button>
+      </div>
+      <p id="phone-note" role="status">手机点“等电脑连接”并授权，填入手机显示的 IP。连接后，在手机上点“允许”即可播放。</p>
+    </div>
     <details id="manual-pairing" open>
       <summary>手动配对</summary>
       <label for="code">本次 6 位配对码（本机自动填入）</label>
@@ -52,7 +60,7 @@
     </div>
     <p id="message" role="status">同一局域网内使用。手机开始传音后，可调节音量和播放缓冲。</p>
   </section>
-  <footer><a href="/download/android">下载安卓 APK</a><br>01 手机寻找电脑　→　02 电脑允许并监听　→　03 手机连接并授权<br><small>声音只在局域网内传输。请使用可信网络。</small></footer>
+  <footer><a href="/download/android">下载安卓 APK</a><br><small>声音在局域网内明文传输，请使用可信网络。</small></footer>
 </main>
 <script type="module" src="/app.js"></script>
 </body>
